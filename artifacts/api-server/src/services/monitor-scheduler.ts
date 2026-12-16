@@ -1,3 +1,4 @@
+import { pendingLinkStatus } from "./monitor-listing";
 import { db } from "@workspace/db";
 import type { Client } from "discord.js";
 import { eq, sql } from "drizzle-orm";
@@ -20,12 +21,19 @@ function isCurrent(currentGeneration: number) {
 }
 
 async function readSchedule() {
+  // Failed attempts consume a schedule slot without advancing the release cutoff.
+  const attemptedAt = sql`case when ${monitoredWorksTable.lastStatus} like 'Check failed%'
+    or ${monitoredWorksTable.lastStatus} like ${pendingLinkStatus + "%"}
+    then ${monitoredWorksTable.updatedAt} else ${monitoredWorksTable.lastCheckedAt} end`;
   const [[config], [summary]] = await Promise.all([
     db.select().from(monitorConfigTable).limit(1),
     db.select({
-      lastCheckedAt: sql<Date | string | null>`max(${monitoredWorksTable.lastCheckedAt})`,
+      lastCheckedAt: sql<Date | string | null>`max(${attemptedAt})`,
+      // A zero from any available work keeps the regular schedule active.
+      earliestRetry: sql<string>`min(coalesce(substring(${monitoredWorksTable.lastStatus}
+        from '^Check failed: .*[|]retry=([0-9]+)$')::numeric, 0))`,
       activeWorks: sql<number>`count(*)::integer`,
-      uncheckedWorks: sql<number>`count(*) filter (where ${monitoredWorksTable.lastCheckedAt} is null)::integer`,
+      uncheckedWorks: sql<number>`count(*) filter (where ${attemptedAt} is null)::integer`,
     }).from(monitoredWorksTable).where(eq(monitoredWorksTable.active, true)),
   ]);
   if (!summary) throw new Error("Image monitor schedule summary is missing");
@@ -37,7 +45,9 @@ async function readSchedule() {
   return {
     activeWorks: summary.activeWorks,
     // Empty monitors poll for new works without a zero-delay loop.
-    delayMs: summary.activeWorks > 0 ? delayMs : intervalMinutes * 60_000,
+    delayMs: summary.activeWorks > 0
+      ? Math.max(delayMs, Number(summary.earliestRetry ?? 0) - Date.now())
+      : intervalMinutes * 60_000,
   };
 }
 

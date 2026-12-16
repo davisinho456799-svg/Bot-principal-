@@ -1,19 +1,7 @@
 import type { MonitorPlatform, ParsedChapter, ParserContext } from "./parser-types";
 import { enrichChapterSubtitles } from "./chapter-subtitles";
 
-const USER_AGENT = "ChapterMonitor/1.0 (+public-thumbnail-monitor)";
-
-export async function fetchPageHtml(url: string, platform: string): Promise<string> {
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": USER_AGENT,
-      Accept: "text/html,application/xhtml+xml",
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) throw new Error(`${platform} returned ${response.status}`);
-  return response.text();
-}
+import { fetchPageHtml } from "../monitor-listing";
 
 function resolveUrl(value: string, listingUrl: string): string | null {
   try {
@@ -242,6 +230,6 @@ export function buildChapterKey(
 export async function parseWithPlatformMarkup(
   context: ParserContext,
 ): Promise<ParsedChapter[]> {
-  const html = await fetchPageHtml(context.listingUrl, context.platform);
+  const html = context.html ?? await fetchPageHtml(context.listingUrl, context.platform);
   return parsePlatformChapterHtml(html, context.listingUrl, context.platform);
 }

@@ -88,7 +88,7 @@ export async function collectReport(guildId: string, imageChannelId: string | nu
       (SELECT count(*)::integer FROM error_logs WHERE source='image_monitor' AND created_at >= $1
         AND context->>'channelId'=$2) AS errors,
       (SELECT max(created_at) FROM error_logs WHERE source='image_monitor' AND context->>'channelId'=$2) AS "latestError",
-      (SELECT count(*)::integer FROM monitored_works WHERE active=true AND last_status='Check failed') AS "failedWorks",
+      (SELECT count(*)::integer FROM monitored_works WHERE active=true AND last_status LIKE 'Check failed%') AS "failedWorks",
       (SELECT count(*)::integer FROM monitor_activity WHERE status LIKE 'Published%'
         AND status LIKE '%image: none%' AND created_at >= $1) AS "textOnly"`, [since, imageChannelId])).rows[0]!
     : empty();

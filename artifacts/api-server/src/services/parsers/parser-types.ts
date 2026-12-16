@@ -3,6 +3,7 @@ export type MonitorPlatform = "lezhin" | "toomics" | "toptoon";
 export type ParserContext = {
   listingUrl: string;
   platform: MonitorPlatform;
+  html?: string;
   workTitle: string;
 };
 

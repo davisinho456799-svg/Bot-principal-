@@ -108,6 +108,22 @@ async function installListing(
 }
 
 describe("durable monitor delivery progress", () => {
+  it("downloads a denied listing once and preserves the chapter cutoff during cooldown", async () => {
+    const work = state.records.monitored_works[0];
+    work.platform = "toomics";
+    const cutoff = work.lastCheckedAt;
+    state.listing.mockRejectedValue(new Error("browser unavailable"));
+    const request = vi.fn(async () => new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", request);
+
+    await runMonitor();
+    await runMonitor();
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(work.lastCheckedAt).toEqual(cutoff);
+    expect(work.lastStatus).toContain("HTTP 403");
+  });
+
   it("checks Toomics during scheduled rounds after its pause ends", async () => {
     state.records.monitored_works[0].platform = "toomics";
     await installListing(["2"]);

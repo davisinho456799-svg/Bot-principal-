@@ -1,3 +1,4 @@
+import { failedCheck, fetchPageHtml, ListingHttpError, pendingLinkStatus, waitingForRetry } from "./monitor-listing";
 import { and, eq, or } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import type { Client } from "discord.js";
@@ -79,7 +80,7 @@ type ExistingChapter = {
 type MonitorImageMode = "browser+banner" | "sharp+banner" | "primary+banner" | "none";
 
 const HISTORICAL_RELEASE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1_000;
-export const MONITOR_LINK_DELTA_PENDING_STATUS = "Link atualizado — diferença de capítulos pendente";
+export const MONITOR_LINK_DELTA_PENDING_STATUS = pendingLinkStatus;
 const MONITOR_LINK_DELTA_PREVIOUS_URL_MARKER = "|previous=";
 
 export function buildMonitorLinkDeltaPendingStatus(previousUrl?: string) {
@@ -290,6 +291,8 @@ async function fetchListing(
     await reportProgress(progress, `A captura do navegador falhou${reason}; tentando o parser da plataforma.`);
   }
 
+  // Both parsers interpret the same document. A failed download cannot be parsed.
+  context.html = await fetchPageHtml(context.listingUrl, platform);
   const specificParser = parserForPlatform(work.platform);
 
   if (specificParser) {
@@ -1130,6 +1133,7 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
   let chaptersFound = 0;
   let postsSent = 0;
   for (const work of works) {
+    if (waitingForRetry(work.lastStatus)) continue;
     const workTiming = timing.startWork(work.id, work.title);
     const linkDeltaPending = hasPendingLinkDelta(work.lastStatus);
     const previousLinkUrl = linkDeltaPending
@@ -1158,6 +1162,7 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
         previousListing = undefined;
       }
       const { parser, candidates } = listing;
+      if (!candidates.length) throw new Error("Listagem sem capítulos, histórico preservado");
       const existing = await db
         .select({
           id: detectedChaptersTable.id,
@@ -1513,17 +1518,17 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
         }).where(eq(monitoredWorksTable.id, work.id));
       });
     } catch (error) {
-      logger.warn({ err: error, workId: work.id }, "Work monitor failed");
+      if (error instanceof ListingHttpError) {
+        logger.warn({ workId: work.id, title: work.title, status: error.status, retryAt: error.retryAt }, error.message);
+      } else {
+        logger.warn({ err: error, workId: work.id }, "Work monitor failed");
+      }
       void recordBotError({ source: "image_monitor", errorCode: "IMAGE_MONITOR_CHECK_FAILED",
         error, context: { workId: work.id, channelId: config.discordChannelId } });
       workTiming.fail(error);
-      await db.update(monitoredWorksTable).set({
-        lastCheckedAt: new Date(),
-        lastStatus: linkDeltaPending
-          ? buildMonitorLinkDeltaPendingStatus(previousLinkUrl ?? undefined)
-          : "Check failed",
-        updatedAt: new Date(),
-      }).where(eq(monitoredWorksTable.id, work.id));
+      await db.update(monitoredWorksTable)
+        .set(failedCheck(error, work.lastStatus))
+        .where(eq(monitoredWorksTable.id, work.id));
     } finally {
       try {
         await listing?.captureSession?.close();
