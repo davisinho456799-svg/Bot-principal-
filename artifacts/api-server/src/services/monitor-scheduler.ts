@@ -1,7 +1,8 @@
+import { TOOMICS_RESUME_AT } from "./monitor-platform-settings.js";
 import { pendingLinkStatus } from "./monitor-listing";
 import { db } from "@workspace/db";
 import type { Client } from "discord.js";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { monitorConfigTable, monitoredWorksTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger.js";
 import { runMonitor } from "./monitor-service.js";
@@ -25,6 +26,7 @@ async function readSchedule() {
   const attemptedAt = sql`case when ${monitoredWorksTable.lastStatus} like 'Check failed%'
     or ${monitoredWorksTable.lastStatus} like ${pendingLinkStatus + "%"}
     then ${monitoredWorksTable.updatedAt} else ${monitoredWorksTable.lastCheckedAt} end`;
+  const paused = Date.now() < TOOMICS_RESUME_AT;
   const [[config], [summary]] = await Promise.all([
     db.select().from(monitorConfigTable).limit(1),
     db.select({
@@ -34,7 +36,10 @@ async function readSchedule() {
         from '^Check failed: .*[|]retry=([0-9]+)$')::numeric, 0))`,
       activeWorks: sql<number>`count(*)::integer`,
       uncheckedWorks: sql<number>`count(*) filter (where ${attemptedAt} is null)::integer`,
-    }).from(monitoredWorksTable).where(eq(monitoredWorksTable.active, true)),
+    }).from(monitoredWorksTable).where(and(
+      eq(monitoredWorksTable.active, true),
+      paused ? ne(monitoredWorksTable.platform, "toomics") : undefined,
+    )),
   ]);
   if (!summary) throw new Error("Image monitor schedule summary is missing");
   const intervalMinutes = getMonitorIntervalMinutes(config?.intervalMinutes);
@@ -42,12 +47,12 @@ async function readSchedule() {
     summary.uncheckedWorks > 0 ? null : summary.lastCheckedAt,
     intervalMinutes,
   );
+  const nextDelay = summary.activeWorks > 0
+    ? Math.max(delayMs, Number(summary.earliestRetry ?? 0) - Date.now())
+    : intervalMinutes * 60_000;
   return {
     activeWorks: summary.activeWorks,
-    // Empty monitors poll for new works without a zero-delay loop.
-    delayMs: summary.activeWorks > 0
-      ? Math.max(delayMs, Number(summary.earliestRetry ?? 0) - Date.now())
-      : intervalMinutes * 60_000,
+    delayMs: paused ? Math.min(nextDelay, Math.max(0, TOOMICS_RESUME_AT - Date.now())) : nextDelay,
   };
 }
 
