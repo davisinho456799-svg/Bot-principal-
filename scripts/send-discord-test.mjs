@@ -8,11 +8,20 @@ if (new URL(webhook).pathname.split("/")[3] !== "1584242024658370592" ||
     channel !== "1584241230945198101" || bot !== "1506055502692618340") {
   throw new Error("Webhook ou destino diferente do teste autorizado.");
 }
-const opts = { redirect: "error", signal: AbortSignal.timeout(20000) };
+
 try {
-  const info = await fetch(webhook, opts);
+  let info;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    info = await fetch(webhook, {redirect: "error", signal: AbortSignal.timeout(15000)});
+    console.log("Validação HTTP", info.status);
+    if (info.ok || attempt === 3 || (info.status !== 429 && info.status < 500)) break;
+    const delay = Number(info.headers.get("retry-after") || 15);
+    if (!Number.isFinite(delay) || delay > 60) break;
+    await new Promise(resolve => setTimeout(resolve, Math.max(5, delay) * 1000));
+  }
   if (!info.ok) throw new Error();
   const destination = await info.json();
+  console.log("ID confere", destination.id === "1584242024658370592", "canal confere", destination.channel_id === channel);
   if (destination.id !== "1584242024658370592" || destination.channel_id !== channel) throw new Error();
   if (process.argv.includes("--check")) {
     console.log("Webhook novo e canal de teste conferidos. Nenhuma mensagem enviada.");
@@ -26,7 +35,8 @@ try {
   for (const [i, name] of ["cap-41.png", "cap-42.png", "cap-43.png"].entries()) {
     form.set("files[" + i + "]", new Blob([readFileSync(name)], { type: "image/png" }), name);
   }
-  const sent = await fetch(webhook + "?wait=true", { ...opts, method: "POST", body: form });
+  const sent = await fetch(webhook + "?wait=true", { redirect: "error", signal: AbortSignal.timeout(20000), method: "POST", body: form });
+  console.log("Envio HTTP", sent.status);
   if (!sent.ok) throw new Error();
   const delivered = await sent.json();
   if (delivered.attachments.length !== 3 || delivered.channel_id !== channel) throw new Error();

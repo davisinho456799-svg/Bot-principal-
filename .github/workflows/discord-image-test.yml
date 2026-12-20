@@ -41,7 +41,7 @@ jobs:
             node scripts/send-discord-test.mjs --check
           fi
       - name: Enviar originais ao canal de teste em execução autorizada
-        if: (github.event_name == 'push' && github.event.before == '4679c9e59ac0bea39d07a982ae29eee8cb914908' && github.run_attempt == 1) || (github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true')
+        if: (github.event_name == 'push' && github.event.before == 'fddaeed3617cfa9384edaa6d509b2745fa2c5301' && github.run_attempt == 1) || (github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true')
         env:
           DISCORD_TEST_WEBHOOK: ${{ secrets.DISCORD_TEST_WEBHOOK }}
           DISCORD_TEST_CHANNEL_ID: '1584241230945198101'
