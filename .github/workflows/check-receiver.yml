@@ -21,10 +21,13 @@ jobs:
           }
           const app = data=>Array.isArray(data.apps)?data.apps[0]:data.apps;
           console.log('online',!!app(await get('')).online);
-          const script = "(async()=>{\nconst pg=require(require.resolve('pg',{paths:[process.cwd()+'/lib/db']}));\nconst c=new pg.Client({connectionString:process.env.DATABASE_URL,statement_timeout:5000});\nawait c.connect();\nlet channel,works;\ntry{\nawait c.query('BEGIN READ ONLY');\nworks=(await c.query(\"select id,title from monitored_works where active and platform='toomics' order by id\")).rows;\nchannel=(await c.query(\"select discord_channel_id as id from monitor_config limit 1\")).rows[0].id;\n}finally{await c.end()}\nif(!/^\\d{17,20}$/.test(channel))throw Error();\nconst res=await fetch('https://discord.com/api/v10/channels/'+channel+'/messages?limit=100',{headers:{Authorization:'Bot '+process.env.DISCORD_BOT_TOKEN},redirect:'error',signal:AbortSignal.timeout(7000)});\nif(!res.ok)throw Error();\nconst msgs=(await res.json()).filter(m=>m.author.id==='1506055502692618340'&&!m.webhook_id);\nconst stats=[];\nfor(const w of works){\nconst images=msgs.filter(m=>m.content.startsWith('**'+w.title+'** · ')).flatMap(m=>m.attachments.filter(a=>/^chapter-release-\\d+-\\d+\\.png$/.test(a.filename)));\nstats.push([w.id,images.length,images[0]?.width||0,images[0]?.height||0]);\n}\nconsole.log(JSON.stringify(stats));\n})().catch(()=>console.log('[-1]'))";
-          const cmd = "node -e 'eval(Buffer.from(\"" + Buffer.from(script).toString("base64") + "\",\"base64\").toString())'";
-          const result = await get('/exec',{method:'PUT',body:JSON.stringify({cmd})});
-          const data=result.exec.stdout.trim();
-          if(!/^[0-9.,\[\]-]+$/.test(data))throw Error("Resposta inesperada");
-          console.log("Resumo",data);
+          const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
+          const rev = info.exec.stdout.trim();
+          console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
+          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const read=f=>fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';const s=read('artifacts/api-server/compiled-worker/index.mjs'),t=read('artifacts/api-server/src/bot/image-test.ts');console.log('check:'+ [s.length>0,t.length>0,t.includes('1584241179250393160'),s.includes('1584241179250393160'),s.includes('1584241230945198101'),s.includes('teste-imagem-v1'),read('artifacts/api-server/src/bot/index.ts').includes('registerImageTest'),s.includes('DISCORD_TEST_DISABLED')].map(Number).join(''))\""})});
+          console.log('receiver',probe.exec.stdout.trim().match(/check:[01]{1,20}/)?.[0] ?? 'unknown');
+          const terminal = app(await get('/logs')).terminal;
+          const log = terminal?.big || terminal?.small || '';
+          console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
+          console.log('signals', JSON.stringify({login:log.includes('client.login'),connected:log.includes('conectado ao Discord'),activity:log.includes('image_monitor_'),failedPreview:log.includes('Falha ao montar ou enviar'),size:log.length}));
           NODE
