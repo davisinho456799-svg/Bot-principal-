@@ -32,7 +32,7 @@ jobs:
       - name: Validar destino sem publicar
         env:
           DISCORD_TEST_WEBHOOK: ${{ secrets.DISCORD_TEST_WEBHOOK }}
-          DISCORD_TEST_CHANNEL_ID: '1584241230945198101'
+          DISCORD_TEST_CHANNEL_ID: '1584241179250393160'
           DISCORD_TEST_BOT_ID: '1506055502692618340'
         run: |
           if [ -z "$DISCORD_TEST_WEBHOOK" ]; then
@@ -41,9 +41,9 @@ jobs:
             node scripts/send-discord-test.mjs --check
           fi
       - name: Enviar originais ao canal de teste em execução autorizada
-        if: (github.event_name == 'push' && github.event.before == 'fddaeed3617cfa9384edaa6d509b2745fa2c5301' && github.run_attempt == 1) || (github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true')
+        if: github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true'
         env:
           DISCORD_TEST_WEBHOOK: ${{ secrets.DISCORD_TEST_WEBHOOK }}
-          DISCORD_TEST_CHANNEL_ID: '1584241230945198101'
+          DISCORD_TEST_CHANNEL_ID: '1584241179250393160'
           DISCORD_TEST_BOT_ID: '1506055502692618340'
         run: node scripts/send-discord-test.mjs

@@ -16,7 +16,7 @@ for (const [index, color] of ["#00ccb1", "#ff9352", "#ae87ff"].entries()) {
   writeFileSync(name, data);
   files.push({ number, name, data });
 }
-const channel = "1584241230945198101";
+const channel = "1584241179250393160";
 const webhook = "1584242024658370592";
 const id = "1506055502692618340";
 const content = '<@' + id + '> teste-imagem-v1';
