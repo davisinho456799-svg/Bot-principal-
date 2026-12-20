@@ -33,6 +33,6 @@ jobs:
         if: github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true'
         env:
           DISCORD_TEST_WEBHOOK: ${{ secrets.DISCORD_TEST_WEBHOOK }}
-          DISCORD_TEST_CHANNEL_ID: ${{ vars.DISCORD_TEST_CHANNEL_ID }}
-          DISCORD_TEST_BOT_ID: ${{ vars.DISCORD_TEST_BOT_ID }}
+          DISCORD_TEST_CHANNEL_ID: '1584241230945198101'
+          DISCORD_TEST_BOT_ID: '1506055502692618340'
         run: node scripts/send-discord-test.mjs
