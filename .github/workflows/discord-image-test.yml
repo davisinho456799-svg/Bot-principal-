@@ -29,6 +29,17 @@ jobs:
             montagem.png
           retention-days: 7
           if-no-files-found: error
+      - name: Validar destino sem publicar
+        env:
+          DISCORD_TEST_WEBHOOK: ${{ secrets.DISCORD_TEST_WEBHOOK }}
+          DISCORD_TEST_CHANNEL_ID: '1584241230945198101'
+          DISCORD_TEST_BOT_ID: '1506055502692618340'
+        run: |
+          if [ -z "$DISCORD_TEST_WEBHOOK" ]; then
+            echo "::notice::Secret ainda ausente"
+          else
+            node scripts/send-discord-test.mjs --check
+          fi
       - name: Enviar originais ao canal de teste somente em reexecução autorizada
         if: github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true'
         env:

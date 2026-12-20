@@ -12,7 +12,7 @@ A primeira execução apenas simula a entrega e salva os três originais e a pr�
 
 - Em Settings → Secrets and variables → Actions → Secrets, crie DISCORD_TEST_WEBHOOK com a URL completa.
 - O workflow já tem o canal de teste e o bot definidos. Deixe DISCORD_TEST_SEND desativada por enquanto.
-- A instância de teste na Discloud precisa executar o código desta branch com DISCORD_TEST_CHANNEL_ID=1584241230945198101 e DISCORD_TEST_WEBHOOK_ID definido com o número do novo webhook no ambiente e Sharp instalado. Instalar a branch no GitHub não atualiza o bot da Discloud. Evite executar dois bots com o mesmo token. O bot recebe eventos GuildMessages e o webhook menciona o bot para entregar os anexos.
+- A instância de teste na Discloud precisa executar o código desta branch com Sharp instalado. Os IDs do bot, do canal e do webhook já estão definidos no código. Instalar a branch no GitHub não atualiza o bot da Discloud. Evite executar dois bots com o mesmo token. O bot recebe eventos GuildMessages e o webhook menciona o bot para entregar os anexos.
 - Depois que o receptor estiver online, defina DISCORD_TEST_SEND como true. Em Actions → Montagem de teste no Discord, abra a execução revisada e escolha Re-run all jobs. Desative DISCORD_TEST_SEND após o teste.
 
-O webhook envia os três originais. O bot deve responder no mesmo canal com montagem.png. A confirmação do GitHub cobre apenas a entrega dos originais. Se a resposta faltar, confira os IDs, a menção, as permissões e os logs da Discloud. Remover os dois IDs da Discloud e reiniciar desativa o receptor.
+O webhook envia os três originais. O bot deve responder no mesmo canal com montagem.png. A confirmação do GitHub cobre apenas a entrega dos originais. Se a resposta faltar, confira os IDs, a menção, as permissões e os logs da Discloud. Definir DISCORD_TEST_DISABLED=true na Discloud e reiniciar desativa o receptor.

@@ -16,9 +16,9 @@ for (const [index, color] of ["#00ccb1", "#ff9352", "#ae87ff"].entries()) {
   writeFileSync(name, data);
   files.push({ number, name, data });
 }
-const channel = "123456789123456789";
-const webhook = "987654321987654321";
-const id = "111222333444555666";
+const channel = "1584241230945198101";
+const webhook = "1584242024658370592";
+const id = "1506055502692618340";
 const content = '<@' + id + '> teste-imagem-v1';
 const attachments = files.map(({ number, name, data }) => ({
   id: number, name, size: data.length, contentType: "image/png",
@@ -39,13 +39,15 @@ globalThis.fetch = async url => {
   assert.ok(i >= 0);
   return new Response(files[i].data);
 };
-const { registerImageTest } = await import("../artifacts/api-server/src/bot/image-test.ts");
+const { registerImageTest, imageTestConfig } = await import("../artifacts/api-server/src/bot/image-test.ts");
+delete process.env.DISCORD_TEST_DISABLED;
+assert.deepEqual(imageTestConfig(), { channel, webhook });
 let receive;
 registerImageTest({ user: { id }, on(event, fn) { assert.equal(event, "messageCreate"); receive = fn; } }, { channel, webhook });
 const replies = [];
 const message = { channelId: channel, webhookId: webhook, content, inGuild: () => true,
   attachments: { size: 3, find: fn => attachments.find(fn) }, reply: async value => replies.push(value) };
-for (const patch of [{ channelId: "other" }, { webhookId: null }, { content: "" }, { attachments: { size: 1 } }]) {
+for (const patch of [{ channelId: "other" }, { webhookId: null }, { webhookId: "1584241788472922272" }, { content: "" }, { attachments: { size: 1 } }]) {
   await receive({ ...message, ...patch });
 }
 assert.equal(downloads, 0);

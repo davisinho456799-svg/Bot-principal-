@@ -6,16 +6,15 @@ import { renderMonitorStrip } from "../services/render-monitor-strip";
 
 type Config = { channel: string; webhook: string };
 export function imageTestConfig(): Config | undefined {
-  const channel = process.env.DISCORD_TEST_CHANNEL_ID ?? "";
-  const webhook = process.env.DISCORD_TEST_WEBHOOK_ID ?? "";
-  const valid = /^\d{17,20}$/;
-  if (valid.test(channel) && valid.test(webhook)) return { channel, webhook };
+  const channel = "1584241230945198101";
+  const webhook = "1584242024658370592";
+  if (process.env.DISCORD_TEST_DISABLED !== "true") return { channel, webhook };
 }
 
 export function registerImageTest(client: Client, test: Config) {
   let busy = false;
   client.on("messageCreate", async message => {
-    if (busy || !client.user || !message.inGuild() || message.channelId !== test.channel ||
+    if (busy || client.user?.id !== "1506055502692618340" || !message.inGuild() || message.channelId !== test.channel ||
         message.webhookId !== test.webhook || message.attachments.size !== 3 ||
         message.content !== `<@${client.user.id}> teste-imagem-v1`) return;
     busy = true;

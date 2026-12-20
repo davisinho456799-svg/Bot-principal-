@@ -4,10 +4,18 @@ const bot = process.env.DISCORD_TEST_BOT_ID ?? "";
 const channel = process.env.DISCORD_TEST_CHANNEL_ID ?? "";
 if (!/^https:\/\/discord\.com\/api\/webhooks\/\d{17,20}\/[\w.-]+$/.test(webhook) ||
     ![bot, channel].every(id => /^\d{17,20}$/.test(id))) throw new Error("Confira a configuração do teste.");
+if (new URL(webhook).pathname.split("/")[3] !== "1584242024658370592" ||
+    channel !== "1584241230945198101" || bot !== "1506055502692618340") {
+  throw new Error("Webhook ou destino diferente do teste autorizado.");
+}
 const opts = { redirect: "error", signal: AbortSignal.timeout(20000) };
 try {
   const info = await fetch(webhook, opts);
   if (!info.ok || (await info.json()).channel_id !== channel) throw new Error();
+  if (process.argv.includes("--check")) {
+    console.log("Webhook novo e canal de teste conferidos. Nenhuma mensagem enviada.");
+    process.exit(0);
+  }
   const form = new FormData();
   form.set("payload_json", JSON.stringify({
     content: '<@' + bot + '> teste-imagem-v1',
