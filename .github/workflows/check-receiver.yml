@@ -1,0 +1,30 @@
+name: Verificar versão do receptor
+on:
+  push:
+    branches: [test/verify-discord-receiver]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Consultar versão e estado sem alterar o bot
+        env:
+          DISCLOUD_TOKEN: ${{ secrets.DISCLOUD_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const base = 'https://api.discloud.app/v2/app/1790572666269';
+          async function get(route, options={}) {
+            const res = await fetch(base+route,{ ...options, headers:{'api-token':process.env.DISCLOUD_TOKEN,'Content-Type':'application/json'},signal:AbortSignal.timeout(35000) });
+            if(!res.ok) throw new Error('HTTP '+res.status);
+            return res.json();
+          }
+          const app = data=>Array.isArray(data.apps)?data.apps[0]:data.apps;
+          console.log('online',!!app(await get('')).online);
+          const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
+          const rev = info.exec.stdout.trim();
+          console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
+          const terminal = app(await get('/logs')).terminal;
+          const log = terminal?.big || terminal?.small || '';
+          console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
+          NODE
