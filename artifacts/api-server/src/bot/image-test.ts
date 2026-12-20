@@ -6,7 +6,7 @@ import { renderMonitorStrip } from "../services/render-monitor-strip";
 
 type Config = { channel: string; webhook: string };
 export function imageTestConfig(): Config | undefined {
-  const channel = "1584241230945198101";
+  const channel = "1584241179250393160";
   const webhook = "1584242024658370592";
   if (process.env.DISCORD_TEST_DISABLED !== "true") return { channel, webhook };
 }
