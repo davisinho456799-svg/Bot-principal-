@@ -1,0 +1,39 @@
+name: Teste offline da Toomics
+on:
+  push:
+    branches: [test/toomics-offline]
+    paths:
+      - '.github/workflows/toomics-offline.yml'
+      - 'scripts/toomics-offline.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    if: github.ref == 'refs/heads/test/toomics-offline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Instalar apenas o controlador do navegador
+        run: npm install --prefix "$RUNNER_TEMP/offline" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+      - name: Testar página local, parsers, banner e resposta 403
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/offline/node_modules"
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node scripts/monitor-listing.test.mjs
+          node scripts/toomics-offline.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notificacao-teste
+          path: notificacao.png
+          retention-days: 3
+          if-no-files-found: error
