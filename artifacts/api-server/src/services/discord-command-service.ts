@@ -1,3 +1,5 @@
+import { historyMatch, historyNumbers } from "./monitor-chapter-guard";
+import { ListingHttpError } from "./monitor-listing";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -11,6 +13,7 @@ import {
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
+  detectedChaptersTable,
   monitorConfigTable,
   monitorHistoryTable,
   monitoredWorksTable,
@@ -191,6 +194,9 @@ export const monitorCommandDefinition = new SlashCommandBuilder()
             .setMinValue(1)
             .setRequired(false),
         )
+        .addStringOption(option => option.setName("origem")
+          .setDescription("Histórico privado de uma obra, sem consultar o site")
+          .addChoices({ name: "Histórico do Discord", value: "historico" }))
         .addBooleanOption((option) =>
           option.setName("duas_imagens")
             .setDescription("Teste Toptoon com imagens 2 e 3 e principal como reserva")
@@ -554,6 +560,50 @@ async function handleHistory(interaction: ChatInputCommandInteraction) {
   });
 }
 
+async function previewHistory(
+  interaction: ChatInputCommandInteraction,
+  work: { id: number; title: string },
+  reason: string,
+) {
+  const rows = await db.select({
+    number: detectedChaptersTable.chapterNumber,
+    publishedAt: detectedChaptersTable.publishedAt,
+  }).from(detectedChaptersTable).where(eq(detectedChaptersTable.workId, work.id));
+  const numbers = historyNumbers(rows);
+  let imageUrl: string | undefined;
+  const lines = [`📚 **Histórico de ${work.title}** · ${reason}`,
+    "Prévia privada. Nenhum lançamento enviado.",
+    numbers.length ? `Últimos capítulos registrados como publicados: ${numbers.slice(0, 5).join(", ")}.`
+      : "Nenhum capítulo publicado com numeração confiável."];
+  const [config] = await db.select().from(monitorConfigTable).limit(1);
+  const guild = interaction.guild;
+  if (numbers.length && guild && config?.discordChannelId) {
+    const channel = await guild.channels.fetch(config.discordChannelId).catch(() => null);
+    const member = await guild.members.fetch(interaction.user.id).catch(() => null);
+    if (channel?.isTextBased() && member && channel.permissionsFor(member)?.has([
+      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory,
+    ])) {
+      const recent = await channel.messages.fetch({ limit: 100, cache: false }).catch(() => null);
+      const original = recent?.find(m => m.author.id === interaction.client.user.id &&
+        !m.webhookId && historyMatch(m.content, work.title, numbers) &&
+        m.attachments.some(file => /^chapter-release-\d+-\d+\.png$/.test(file.name)));
+      if (original) {
+        imageUrl = original.attachments.find(file => /^chapter-release-\d+-\d+\.png$/.test(file.name))?.url;
+        lines.push(`[Abrir montagem original no Discord](${original.url})`);
+      } else {
+        lines.push(recent ? "Não encontrei a montagem nas últimas 100 mensagens do canal."
+          : "Não consegui consultar o histórico do canal.");
+      }
+    } else {
+      lines.push("Canal indisponível ou sem permissão para ler o histórico.");
+    }
+  }
+  await interaction.editReply({
+    content: lines.join("\n"), allowedMentions: { parse: [] },
+    embeds: imageUrl ? [{ image: { url: imageUrl } }] : [],
+  });
+}
+
 export async function executeManhwaCommand(interaction: ChatInputCommandInteraction) {
   await interaction.deferReply({ ephemeral: true });
   if (["resumo", "resumo_configurar"].includes(interaction.options.getSubcommand())) {
@@ -735,6 +785,11 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     };
 
     try {
+      if (interaction.options.getString("origem") === "historico") {
+        if (!work) throw new Error("Escolha a obra pelo número de /monitor listar.");
+        await previewHistory(interaction, work, "consulta salva");
+        return;
+      }
       const result = await runTestNotification(updateProgress, work?.id, interaction.options.getBoolean("duas_imagens") ?? false);
       await interaction.editReply({
         content: [
@@ -750,6 +805,14 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
         ].join("\n"),
       });
     } catch (error) {
+      if (work && error instanceof ListingHttpError) {
+        try {
+          await previewHistory(interaction, work, `site indisponível (HTTP ${error.status})`);
+          return;
+        } catch {
+          progress.push("O histórico também ficou indisponível.");
+        }
+      }
       await interaction.editReply({
         content: formatTestFailure(progress, error instanceof Error ? error.message : "Não foi possível enviar a notificação de teste."),
         components: [],

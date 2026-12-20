@@ -23,6 +23,7 @@ vi.mock("@workspace/db/schema", () => ({
   monitoredWorksTable: { id: "id", active: "active", listingUrl: "listingUrl" },
   monitorConfigTable: { id: "id" },
   monitorHistoryTable: {},
+  detectedChaptersTable: { workId: "workId", chapterNumber: "number", publishedAt: "publishedAt" },
 }));
 vi.mock("@workspace/db", () => {
   type Condition = { field?: string; value?: unknown; conditions?: Condition[] };
@@ -33,7 +34,10 @@ vi.mock("@workspace/db", () => {
   return {
     db: {
       select: () => ({
-        from: () => ({
+        from: (table: any) => table.workId ? {
+          where: async () => ["121", "122", "8382"].map(number => ({ number, publishedAt: new Date() })),
+        } : ({
+          limit: async () => [{ discordChannelId: "channel" }],
           where: (condition: Condition) => ({
             then: (resolve: (rows: typeof state.rows) => unknown) =>
               Promise.resolve(state.rows.filter((row) => matches(row, condition))).then(resolve),
@@ -83,6 +87,7 @@ vi.mock("./monitor-diagnostic.js", () => ({
   formatMonitorDiagnostic: () => "Comparação dos tempos, sem notificações",
 }));
 
+import { ListingHttpError } from "./monitor-listing";
 import { executeManhwaCommand, monitorCommandDefinition } from "./discord-command-service.js";
 
 function interaction(
@@ -423,6 +428,27 @@ describe("safe monitor commands", () => {
     await executeManhwaCommand(command);
     expect(fake.editReply.mock.calls[0]![0].content).toContain("Link não direto");
     expect(state.rows.find((row) => row.id === 10)!.listingUrl).toContain("google.com");
+  });
+
+  it.each(["historico", "403"])("offers a private historical preview for %s", async mode => {
+    const { fake, command } = interaction("teste", 2, false, { origem: mode });
+    if (mode === "403") state.notification.mockRejectedValueOnce(new ListingHttpError("toomics", new Response(null, { status: 403 })));
+    const file = { name: "chapter-release-123-1.png", url: "https://cdn.discordapp.com/test.png" };
+    const original = { author: { id: "bot" }, content: "**C** · 1 capítulo novo · capítulo 122",
+      attachments: [file], url: "https://discord.com/channels/1/2/3" };
+    const channel = { isTextBased: () => true, permissionsFor: () => ({ has: () => true }),
+      messages: { fetch: async () => [{ ...original, webhookId: "other", url: "wrong" }, original] } };
+    Object.assign(fake, { client: { user: { id: "bot" } }, guild: {
+      channels: { fetch: async () => channel }, members: { fetch: async () => ({}) },
+    } });
+    await executeManhwaCommand(command);
+    const response = fake.editReply.mock.calls.at(-1)?.[0];
+    expect(response.content).toContain("122, 121");
+    expect(response.content).not.toContain("8382");
+    expect(response.content).toContain(original.url);
+    expect(response.embeds[0].image.url).toBe(file.url);
+    expect(state.notification).toHaveBeenCalledTimes(mode === "403" ? 1 : 0);
+    expect(state.updates).not.toHaveBeenCalled();
   });
 
   it("retains integer option names for compatibility but requires positive numbers", () => {
