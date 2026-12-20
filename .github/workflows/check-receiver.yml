@@ -26,11 +26,6 @@ jobs:
           console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
           const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const read=f=>fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';const s=read('artifacts/api-server/compiled-worker/index.mjs'),t=read('artifacts/api-server/src/bot/image-test.ts');console.log('check:'+ [s.length>0,t.length>0,t.includes('1584241179250393160'),s.includes('1584241179250393160'),s.includes('1584241230945198101'),s.includes('teste-imagem-v1'),read('artifacts/api-server/src/bot/index.ts').includes('registerImageTest'),s.includes('DISCORD_TEST_DISABLED')].map(Number).join(''))\""})});
           console.log('receiver',probe.exec.stdout.trim().match(/check:[01]{1,20}/)?.[0] ?? 'unknown');
-          if (process.env.GITHUB_RUN_ATTEMPT === '1' && '${{ github.event.before }}' === '4303bb615d4072f353f9784c567b44ff21267044' &&
-              rev === '6ea58ade66fae847210c8b09b014bc138f373196' && probe.exec.stdout.trim() === 'check:11100010') {
-            const restart = await get('/restart',{method:'PUT'});
-            console.log('restart',restart.status === 'ok' || restart.status === 'success');
-          }
           const terminal = app(await get('/logs')).terminal;
           const log = terminal?.big || terminal?.small || '';
           console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
