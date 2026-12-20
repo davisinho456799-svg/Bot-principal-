@@ -24,7 +24,10 @@ jobs:
           const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
           const rev = info.exec.stdout.trim();
           console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
+          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const s=fs.readFileSync('artifacts/api-server/compiled-worker/index.mjs','utf8'); console.log(s.includes('1584241179250393160') && s.includes('teste-imagem-v1')?'compiled':'missing')\""})});
+          console.log('receiver',probe.exec.stdout.trim()==='compiled');
           const terminal = app(await get('/logs')).terminal;
           const log = terminal?.big || terminal?.small || '';
           console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
+          console.log('signals', JSON.stringify({login:log.includes('client.login'),connected:log.includes('conectado ao Discord'),activity:log.includes('image_monitor_'),failedPreview:log.includes('Falha ao montar ou enviar'),size:log.length}));
           NODE
