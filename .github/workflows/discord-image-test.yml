@@ -1,0 +1,38 @@
+name: Montagem de teste no Discord
+on:
+  push:
+    branches: [test/discord-image-bridge]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/test/discord-image-bridge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Simular recebimento e montar a imagem
+        run: |
+          npm install --prefix "$RUNNER_TEMP/images" --no-audit --no-fund sharp@0.34.5
+          NODE_PATH="$RUNNER_TEMP/images/node_modules" node scripts/discord-image-test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imagens-teste
+          path: |
+            cap-*.png
+            montagem.png
+          retention-days: 7
+          if-no-files-found: error
+      - name: Enviar originais ao canal de teste somente em reexecução autorizada
+        if: github.run_attempt > 1 && vars.DISCORD_TEST_SEND == 'true'
+        env:
+          DISCORD_TEST_WEBHOOK: ${{ secrets.DISCORD_TEST_WEBHOOK }}
+          DISCORD_TEST_CHANNEL_ID: ${{ vars.DISCORD_TEST_CHANNEL_ID }}
+          DISCORD_TEST_BOT_ID: ${{ vars.DISCORD_TEST_BOT_ID }}
+        run: node scripts/send-discord-test.mjs
