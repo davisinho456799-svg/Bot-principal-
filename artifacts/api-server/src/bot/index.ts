@@ -1,3 +1,4 @@
+import { registerImageTest, imageTestConfig } from "./image-test";
 import { Client, Events, GatewayIntentBits } from "discord.js";
 import { logger } from "../lib/logger.js";
 import { registerBotLifecycle } from "./bootstrap.js";
@@ -122,8 +123,9 @@ async function loginAndWaitForReady(client: Client, token: string) {
 }
 
 function createClient(token: string) {
+  const test = imageTestConfig();
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds],
+    intents: [GatewayIntentBits.Guilds, ...(test ? [GatewayIntentBits.GuildMessages] : [])],
     rest: {
       retries: 1,
       timeout: DISCORD_REST_TIMEOUT_MS,
@@ -131,6 +133,7 @@ function createClient(token: string) {
     },
   });
 
+  if (test) registerImageTest(client, test);
   client.rest.on("rateLimited", (rateLimitData) => {
     // A route-local 429 must not pause callbacks for every autocomplete command.
     blockInteractionCallbacks(
