@@ -11,7 +11,9 @@ if (new URL(webhook).pathname.split("/")[3] !== "1584242024658370592" ||
 const opts = { redirect: "error", signal: AbortSignal.timeout(20000) };
 try {
   const info = await fetch(webhook, opts);
-  if (!info.ok || (await info.json()).channel_id !== channel) throw new Error();
+  if (!info.ok) throw new Error();
+  const destination = await info.json();
+  if (destination.id !== "1584242024658370592" || destination.channel_id !== channel) throw new Error();
   if (process.argv.includes("--check")) {
     console.log("Webhook novo e canal de teste conferidos. Nenhuma mensagem enviada.");
     process.exit(0);
