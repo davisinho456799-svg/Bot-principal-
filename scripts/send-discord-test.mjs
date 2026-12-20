@@ -27,7 +27,25 @@ try {
     form.set("files[" + i + "]", new Blob([readFileSync(name)], { type: "image/png" }), name);
   }
   const sent = await fetch(webhook + "?wait=true", { ...opts, method: "POST", body: form });
-  if (!sent.ok || (await sent.json()).attachments.length !== 3) throw new Error();
+  if (!sent.ok) throw new Error();
+  const delivered = await sent.json();
+  if (delivered.attachments.length !== 3 || delivered.channel_id !== channel) throw new Error();
+  console.log("Discord recebeu os três PNGs, mensagem " + delivered.id);
+  console.log("https://discord.com/channels/" + destination.guild_id + "/" + channel + "/" + delivered.id);
+  for (let i = 0; i < 12; i++) {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    try {
+      const check = await fetch(webhook + "/messages/" + delivered.id, {
+        redirect: "error", signal: AbortSignal.timeout(5000),
+      });
+      if (!check.ok) break;
+      const receipt = await check.json();
+      if (receipt.reactions?.some(r => r.emoji.name === "✅" && r.count > 0)) {
+        console.log("Reação de confirmação observada na mensagem de teste.");
+        process.exit(0);
+      }
+    } catch { break; }
+  }
   console.log("Três imagens enviadas. Confira a resposta do bot no canal privado.");
 } catch {
   throw new Error("Falha ao verificar o canal ou enviar imagens. Confira o webhook e as permissões.");

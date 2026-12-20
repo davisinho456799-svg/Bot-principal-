@@ -40,6 +40,8 @@ export function registerImageTest(client: Client, test: Config) {
       const attachment = await renderMonitorStrip(sharp, "Obra de teste", images);
       await message.reply({ content: "🧪 Prévia de teste · capítulos fictícios", allowedMentions,
         files: [{ attachment, name: "montagem.png" }] });
+      // Optional receipt for the sender. Missing reaction permission must not fail delivery.
+      if (typeof message.react === "function") await message.react("✅").catch(() => {});
     } catch {
       logger.warn("Falha ao montar ou enviar a prévia de teste do Discord");
       await message.reply({ content: "Falha no teste. Confira os três PNGs, o Sharp e as permissões do canal.", allowedMentions }).catch(() => {});
