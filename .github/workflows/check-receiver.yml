@@ -1,4 +1,4 @@
-name: Contagem de miniaturas salvas
+name: Verificar versão do receptor
 on:
   push:
     branches: [test/verify-discord-receiver]
@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Consultar somente totais e capítulos
+      - name: Consultar versão e estado sem alterar o bot
         env:
           DISCLOUD_TOKEN: ${{ secrets.DISCLOUD_TOKEN }}
         run: |
@@ -19,10 +19,15 @@ jobs:
             if(!res.ok) throw new Error('HTTP '+res.status);
             return res.json();
           }
-          const script = "(async()=>{\nconst url=process.env.DATABASE_URL||require(\"fs\").readFileSync(\"/proc/1/environ\",\"utf8\").split(\"\\0\").find(x=>x.startsWith(\"DATABASE_URL=\"))?.slice(13);\nif(!url||new URL(url).hostname.endsWith(\"neon.tech\"))throw Error();\nconst pg=require(require.resolve(\"pg\",{paths:[process.cwd()+\"/lib/db\",process.cwd()+\"/artifacts/api-server/compiled-worker\"]}));\nconst client=new pg.Client({connectionString:url,connectionTimeoutMillis:5000,statement_timeout:5000});\nawait client.connect();\ntry{\nawait client.query(\"BEGIN READ ONLY\");\nconst {rows}=await client.query(`select w.id,w.listing_url,c.chapter_number,c.thumbnail_url,c.detected_at,c.published_at from monitored_works w left join detected_chapters c on c.work_id=w.id where w.platform='toomics' and (lower(trim(w.title)) in ('someone stop her!', 'someone stop her') or w.listing_url like '%/toon/7189%') order by c.detected_at desc, c.id desc`);\nconst items=rows.filter(r=>r.chapter_number!=null);\nconst links=items.filter(r=>/^https?:\\/\\//i.test(r.thumbnail_url));\nconst categories=list=>[r=>r.thumbnail_url.split('#')[0]===r.listing_url.split('#')[0],r=>r.thumbnail_url.includes('/toon/7189'),r=>r.thumbnail_url.includes('thumb'),r=>r.thumbnail_url.includes('image'),r=>r.thumbnail_url.includes('cdn'),r=>r.thumbnail_url.includes('#'),r=>/[.](jpg|jpeg|png|webp)/i.test(r.thumbnail_url),r=>r.thumbnail_url.includes('toomics'),r=>!!r.published_at].map(fn=>list.filter(fn).length);const nums=[...new Set(links.map(r=>r.chapter_number).filter(n=>/^\\d+(?:\\.\\d+)?$/.test(n)).map(Number))].sort((a,b)=>b-a);\nconsole.log(JSON.stringify([[...new Set(rows.map(r=>r.id))],items.length,links.length,new Set(links.map(r=>r.thumbnail_url)).size,categories(links),categories(links.filter(r=>Number(r.chapter_number)<200)),links.filter(r=>r.published_at).length,links[0]?.detected_at?.getTime()||0,links.filter(r=>/logo|placeholder/i.test(r.thumbnail_url)).length]));\n}finally{await client.query(\"ROLLBACK\");await client.end()}\n})().catch(e=>console.log(JSON.stringify([e.code===\"MODULE_NOT_FOUND\"?-1:-2])))";
-          const cmd = "node -e 'eval(Buffer.from(\"" + Buffer.from(script).toString("base64") + "\",\"base64\").toString())'";
-          const result = await get('/exec',{method:'PUT',body:JSON.stringify({cmd})});
-          const summary = result.exec.stdout.trim();
-          if(!/^[0-9.,\[\]-]+$/.test(summary))throw Error("Resposta inesperada");
-          console.log("Resumo", summary);
+          const app = data=>Array.isArray(data.apps)?data.apps[0]:data.apps;
+          console.log('online',!!app(await get('')).online);
+          const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
+          const rev = info.exec.stdout.trim();
+          console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
+          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const read=f=>fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';const s=read('artifacts/api-server/compiled-worker/index.mjs'),t=read('artifacts/api-server/src/bot/image-test.ts');console.log('check:'+ [s.length>0,t.length>0,t.includes('1584241179250393160'),s.includes('1584241179250393160'),s.includes('1584241230945198101'),s.includes('teste-imagem-v1'),read('artifacts/api-server/src/bot/index.ts').includes('registerImageTest'),s.includes('DISCORD_TEST_DISABLED')].map(Number).join(''))\""})});
+          console.log('receiver',probe.exec.stdout.trim().match(/check:[01]{1,20}/)?.[0] ?? 'unknown');
+          const terminal = app(await get('/logs')).terminal;
+          const log = terminal?.big || terminal?.small || '';
+          console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
+          console.log('signals', JSON.stringify({login:log.includes('client.login'),connected:log.includes('conectado ao Discord'),activity:log.includes('image_monitor_'),failedPreview:log.includes('Falha ao montar ou enviar'),size:log.length}));
           NODE
