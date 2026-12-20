@@ -21,13 +21,10 @@ jobs:
           }
           const app = data=>Array.isArray(data.apps)?data.apps[0]:data.apps;
           console.log('online',!!app(await get('')).online);
-          const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
-          const rev = info.exec.stdout.trim();
-          console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
-          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const read=f=>fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';const s=read('artifacts/api-server/compiled-worker/index.mjs'),t=read('artifacts/api-server/src/bot/image-test.ts');console.log('check:'+ [s.length>0,t.length>0,t.includes('1584241179250393160'),s.includes('1584241179250393160'),s.includes('1584241230945198101'),s.includes('teste-imagem-v1'),read('artifacts/api-server/src/bot/index.ts').includes('registerImageTest'),s.includes('DISCORD_TEST_DISABLED')].map(Number).join(''))\""})});
-          console.log('receiver',probe.exec.stdout.trim().match(/check:[01]{1,20}/)?.[0] ?? 'unknown');
-          const terminal = app(await get('/logs')).terminal;
-          const log = terminal?.big || terminal?.small || '';
-          console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
-          console.log('signals', JSON.stringify({login:log.includes('client.login'),connected:log.includes('conectado ao Discord'),activity:log.includes('image_monitor_'),failedPreview:log.includes('Falha ao montar ou enviar'),size:log.length}));
+          const script = "(async()=>{const pg=require(require.resolve('pg',{paths:[process.cwd()+'/lib/db']}));const c=new pg.Client({connectionString:process.env.DATABASE_URL,statement_timeout:5000});await c.connect();try{await c.query('BEGIN READ ONLY');const {rows}=await c.query(\"select id,platform,title from monitored_works where active\");console.log(JSON.stringify([rows.filter(r=>r.platform==='toomics').length,Number(rows.some(r=>r.id===1&&r.platform==='toomics'&&r.title==='Someone Stop Her!')),rows.filter(r=>r.platform==='lezhin').length,rows.filter(r=>r.platform==='toptoon').length]));}finally{await c.end()}})().catch(()=>console.log('[-1]'))";
+          const cmd = "node -e 'eval(Buffer.from(\"" + Buffer.from(script).toString("base64") + "\",\"base64\").toString())'";
+          const result = await get('/exec',{method:'PUT',body:JSON.stringify({cmd})});
+          const data=result.exec.stdout.trim();
+          if(!/^[0-9.,\[\]-]+$/.test(data))throw Error("Resposta inesperada");
+          console.log("Resumo",data);
           NODE
