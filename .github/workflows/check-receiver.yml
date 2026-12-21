@@ -24,10 +24,22 @@ jobs:
           const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
           const rev = info.exec.stdout.trim();
           console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
-          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const read=f=>fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';const s=read('artifacts/api-server/compiled-worker/index.mjs'),t=read('artifacts/api-server/src/bot/image-test.ts');console.log('check:'+ [s.length>0,t.length>0,t.includes('1584241179250393160'),s.includes('1584241179250393160'),s.includes('1584241230945198101'),s.includes('teste-imagem-v1'),read('artifacts/api-server/src/bot/index.ts').includes('registerImageTest'),s.includes('DISCORD_TEST_DISABLED')].map(Number).join(''))\""})});
-          console.log('receiver',probe.exec.stdout.trim().match(/check:[01]{1,20}/)?.[0] ?? 'unknown');
+          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const s=fs.readFileSync('artifacts/api-server/compiled-worker/index.mjs','utf8');console.log(s.includes('monitor_access') && s.includes('listing_after_login')?'new':'old')\""})});
+          const build=probe.exec.stdout.trim();
+          console.log('compiled',build==='new');
           const terminal = app(await get('/logs')).terminal;
           const log = terminal?.big || terminal?.small || '';
-          console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
-          console.log('signals', JSON.stringify({login:log.includes('client.login'),connected:log.includes('conectado ao Discord'),activity:log.includes('image_monitor_'),failedPreview:log.includes('Falha ao montar ou enviar'),size:log.length}));
+          const start=Date.parse(app(await get('/status')).startedAt);
+          const rows=log.split(/\r?\n/).flatMap(line=>{try{return [JSON.parse(line.slice(line.indexOf('{')))]}catch{return []}}).filter(x=>x && x.time>=start);
+          console.log('ready',rows.some(x=>x.msg?.includes('ClientReady foi recebido')), 'buildFailed',log.includes('Failed to start the compiled Discord worker'));
+          const next=rows.filter(x=>x.event==='image_monitor_next_check_scheduled').at(-1);
+          if(next && Number.isFinite(Date.parse(next.nextCheckAt))) console.log('schedule',new Date(next.nextCheckAt).toISOString());
+          for (const row of rows.filter(x=>x.event==='monitor_access' && x.platform==='toomics').slice(-70)){
+            const out={};
+            for(const key of ['workId','stage','status','challenge','rayPresent','evidence','applicableCookies','sessionCookies','clickFailed','postSubmitState','auth','cards','cloudflarePage','failure','elapsedMs']){
+              const v=row[key];
+              if(typeof v==='number'||typeof v==='boolean'||typeof v==='string'&&/^[a-zA-ZÀ-ÿ _-]{1,48}$/.test(v))out[key]=v;
+            }
+            console.log('access',JSON.stringify(out));
+          }
           NODE
