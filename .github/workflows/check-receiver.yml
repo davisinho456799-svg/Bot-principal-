@@ -40,11 +40,11 @@ jobs:
           console.log("health",JSON.stringify({start,build:log.includes('Rebuilding compiled'),oom:/heap out of memory|oom-kill/i.test(log),error:/Cannot find module|cannot resolve/i.test(log),failure:log.includes('Failed to start the compiled Discord worker')}));
           const next=rows.filter(x=>x.event==='image_monitor_next_check_scheduled').at(-1);
           if(next && Number.isFinite(Date.parse(next.nextCheckAt))) console.log('schedule',new Date(next.nextCheckAt).toISOString());
-          for (const row of rows.filter(x=>x.event==='monitor_access' && x.platform==='toomics').slice(-70)){
+          for (const row of rows.filter(x=>x.event==='monitor_access' && x.platform==='toomics' && x.workId===1).slice(-70)){
             const out={};
-            for(const key of ['workId','stage','status','challenge','rayPresent','evidence','applicableCookies','sessionCookies','clickFailed','postSubmitState','auth','cards','cloudflarePage','failure','elapsedMs']){
+            for(const key of ['time','lookupId','platform','redirected','visibleImages','cloudflareSignal','accessDenied','reusedContext','version','browserSession','navigationStage','pageCrashed','customExecutable','workId','stage','status','challenge','rayPresent','evidence','applicableCookies','sessionCookies','clickFailed','postSubmitState','auth','cards','cloudflarePage','failure','elapsedMs']){
               const v=row[key];
-              if(typeof v==='number'||typeof v==='boolean'||typeof v==='string'&&/^[a-zA-ZÀ-ÿ _-]{1,48}$/.test(v))out[key]=v;
+              if(v===null||typeof v==='number'||typeof v==='boolean'||typeof v==='string'&&/^[a-zA-Z0-9À-ÿ ._-]{1,48}$/.test(v))out[key]=v;
             }
             console.log('access',JSON.stringify(out));
           }
