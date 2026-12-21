@@ -24,28 +24,10 @@ jobs:
           const info = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:'cat deploy-revision.txt'})});
           const rev = info.exec.stdout.trim();
           console.log('version',/^[0-9a-f]{40}$/.test(rev)?rev:'unknown');
-          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const s=fs.readFileSync('artifacts/api-server/compiled-worker/index.mjs','utf8');console.log(s.includes('monitor_access') && s.includes('listing_after_login')?'new':'old')\""})});
-          const build=probe.exec.stdout.trim();
-          console.log('compiled',build==='new');
-          const cmd="node -e 'eval(Buffer.from(\""+Buffer.from("const fs=require('fs'),crypto=require('crypto');console.log([[\"artifacts/api-server/src/services/browser-chapter-capture.ts\",\"990c4a21e11f375c53469080ba2896ec13da1395\"],[\"artifacts/api-server/src/services/monitor-access-trace.ts\",\"f4dc77e95eabe40e76adfe189051820da737e7fd\"],[\"artifacts/api-server/src/services/monitor-diagnostic.ts\",\"1806bedf88d888dc7701efa201299afc1ff51752\"],[\"artifacts/api-server/src/services/monitor-listing.ts\",\"fb02ea364cdc21f7bf84d049cbbbf1085e069c28\"],[\"artifacts/api-server/src/services/monitor-service.ts\",\"22ed6e64d4a39871812a655e100c10aec78fc6c6\"]].every(([path,sha])=>{const buf=fs.readFileSync(path);return crypto.createHash('sha1').update('blob '+buf.length+String.fromCharCode(0)).update(buf).digest('hex')===sha})?'match':'incomplete')").toString('base64')+"\",\"base64\").toString())'";
-          const hashes=await get('/exec',{method:'PUT',body:JSON.stringify({cmd})});
-          const verified=hashes.exec.stdout.trim()==='match';
-          console.log('health sources verified',verified);
+          const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const read=f=>fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';const s=read('artifacts/api-server/compiled-worker/index.mjs'),t=read('artifacts/api-server/src/bot/image-test.ts');console.log('check:'+ [s.length>0,t.length>0,t.includes('1584241179250393160'),s.includes('1584241179250393160'),s.includes('1584241230945198101'),s.includes('teste-imagem-v1'),read('artifacts/api-server/src/bot/index.ts').includes('registerImageTest'),s.includes('DISCORD_TEST_DISABLED')].map(Number).join(''))\""})});
+          console.log('receiver',probe.exec.stdout.trim().match(/check:[01]{1,20}/)?.[0] ?? 'unknown');
           const terminal = app(await get('/logs')).terminal;
           const log = terminal?.big || terminal?.small || '';
-          const start=Date.parse(app(await get('/status')).startedAt);
-          const rows=log.split(/\r?\n/).flatMap(line=>{try{return [JSON.parse(line.slice(line.indexOf('{')))]}catch{return []}}).filter(x=>x && x.time>=start);
-          console.log('ready',rows.some(x=>x.msg?.includes('ClientReady foi recebido')), 'buildFailed',log.includes('Failed to start the compiled Discord worker'));
-          for(const x of rows.filter(x=>x.event==='worker_build').slice(-9))console.log('build',...[x.phase,x.status,x.code].map(v=>/^[a-zA-Z0-9._-]{1,50}$/.test(v)?v:'-'));
-          console.log("health",JSON.stringify({start,build:log.includes('Rebuilding compiled'),oom:/heap out of memory|oom-kill/i.test(log),error:/Cannot find module|cannot resolve/i.test(log),failure:log.includes('Failed to start the compiled Discord worker')}));
-          const next=rows.filter(x=>x.event==='image_monitor_next_check_scheduled').at(-1);
-          if(next && Number.isFinite(Date.parse(next.nextCheckAt))) console.log('schedule',new Date(next.nextCheckAt).toISOString());
-          for (const row of rows.filter(x=>x.event==='monitor_access' && x.platform==='toomics' && x.workId===1).slice(-70)){
-            const out={};
-            for(const key of ['time','lookupId','platform','redirected','visibleImages','cloudflareSignal','accessDenied','reusedContext','version','browserSession','navigationStage','pageCrashed','customExecutable','workId','stage','status','challenge','rayPresent','evidence','applicableCookies','sessionCookies','clickFailed','postSubmitState','auth','cards','cloudflarePage','failure','elapsedMs']){
-              const v=row[key];
-              if(v===null||typeof v==='number'||typeof v==='boolean'||typeof v==='string'&&/^[a-zA-Z0-9À-ÿ ._-]{1,48}$/.test(v))out[key]=v;
-            }
-            console.log('access',JSON.stringify(out));
-          }
+          console.log('ready',log.includes('ClientReady foi recebido'),'build failed',log.includes('Failed to start the compiled Discord worker'));
+          console.log('signals', JSON.stringify({login:log.includes('client.login'),connected:log.includes('conectado ao Discord'),activity:log.includes('image_monitor_'),failedPreview:log.includes('Falha ao montar ou enviar'),size:log.length}));
           NODE
