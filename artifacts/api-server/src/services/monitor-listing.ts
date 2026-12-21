@@ -19,7 +19,7 @@ export class ListingHttpError extends Error {
   }
 }
 
-export async function fetchPageHtml(url: string, platform: string): Promise<string> {
+export async function fetchPageHtml(url: string, platform: string, observe?: (response: Response) => void): Promise<string> {
   const response = await fetch(url, {
     headers: {
       "User-Agent": "ChapterMonitor/1.0 (+public-thumbnail-monitor)",
@@ -27,6 +27,7 @@ export async function fetchPageHtml(url: string, platform: string): Promise<stri
     },
     signal: AbortSignal.timeout(10_000),
   });
+  observe?.(response);
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     throw new ListingHttpError(platform, response);

@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { countSessionCookies, failureKind, observeDocuments, traceAccess } from "./monitor-access-trace";
 import type { Browser, BrowserContext, Page, Request, Response } from "playwright";
 import type { MonitorPlatform, ParsedChapter } from "./parsers/index";
 import { enrichChapterSubtitles } from "./parsers/chapter-subtitles";
@@ -135,7 +136,7 @@ async function getChromium(): Promise<Chromium> {
     .then((module) => {
       const chromium = getMonitorDependencyExport<Chromium>(module, "chromium");
       if (!chromium || typeof chromium.launch !== "function") {
-        throw new Error("Playwright nÃ£o exportou um launcher Chromium utilizÃ¡vel.");
+        throw new Error("Playwright não exportou um launcher Chromium utilizável.");
       }
       return chromium;
     })
@@ -145,6 +146,7 @@ async function getChromium(): Promise<Chromium> {
 
 async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
+    traceAccess("chromium_start", { customExecutable: Boolean(process.env.PLAYWRIGHT_EXECUTABLE_PATH) });
     browserPromise = getChromium()
       .then((chromium) =>
         chromium.launch({
@@ -163,6 +165,7 @@ async function getBrowser(): Promise<Browser> {
         }),
       )
       .catch((error) => {
+        traceAccess("chromium_start_failed", { failure: failureKind(error) });
         browserPromise = null;
         throw error;
       });
@@ -352,7 +355,7 @@ export async function revealToomicsEmailLoginForm(
 
 export async function discoverToomicsLoginUrls(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const loginText = /login|sign[\s-]?in|log[\s-]?in|entrar|ë¡ê·¸ì¸/i;
+    const loginText = /login|sign[\s-]?in|log[\s-]?in|entrar|로그인/i;
     return Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))
       .filter((anchor) => {
         const style = getComputedStyle(anchor);
@@ -365,7 +368,7 @@ export async function discoverToomicsLoginUrls(page: Page): Promise<string[]> {
   });
 }
 export const TOOMICS_LOGIN_LINK_SELECTOR =
-  'a[href*="login" i]:visible, a[href*="signin" i]:visible, a:has-text("Login"):visible, a:has-text("Entrar"):visible, a:has-text("ë¡ê·¸ì¸"):visible, button:has-text("Login"):visible, button:has-text("Entrar"):visible, button:has-text("ë¡ê·¸ì¸"):visible';
+  'a[href*="login" i]:visible, a[href*="signin" i]:visible, a:has-text("Login"):visible, a:has-text("Entrar"):visible, a:has-text("로그인"):visible, button:has-text("Login"):visible, button:has-text("Entrar"):visible, button:has-text("로그인"):visible';
 
 function safeToomicsPageLabel(value: string): string {
   try {
@@ -456,11 +459,11 @@ async function loginToomics(
   listingUrl: string,
   discoveredLoginUrls: string[] = [],
   attempts: ToomicsLoginAttemptDiagnostic[] = [],
-  progress: ToomicsLoginProgress = { stage: "preparaÃ§Ã£o do login" },
+  progress: ToomicsLoginProgress = { stage: "preparação do login" },
 ): Promise<string> {
   const email = process.env.TOOMICS_EMAIL?.trim();
   const password = process.env.TOOMICS_PASSWORD;
-  if (!email || !password) return "credenciais nÃ£o configuradas";
+  if (!email || !password) return "credenciais não configuradas";
 
   try {
     // `visible` is a Playwright locator pseudo-class, not an option accepted
@@ -469,50 +472,50 @@ async function loginToomics(
     const emailSelector =
       'input[type="email"]:visible, input[name*="email" i]:visible, input[name*="user" i]:visible, input[name*="login" i]:visible, input[name*="id" i]:visible';
     const passwordSelector = 'input[type="password"]:visible';
-    progress.stage = "localizaÃ§Ã£o dos campos";
+    progress.stage = "localização dos campos";
     let emailInput = page.locator(emailSelector).first();
     let passwordInput = page.locator(passwordSelector).first();
 
-    progress.stage = "verificaÃ§Ã£o dos campos";
+    progress.stage = "verificação dos campos";
     if (!(await passwordInput.count())) {
-      progress.stage = "localizaÃ§Ã£o do link de login";
+      progress.stage = "localização do link de login";
       const loginLink = page.locator(
         TOOMICS_LOGIN_LINK_SELECTOR,
       ).first();
       if (await loginLink.count()) {
         progress.stage = "clique no link de login";
         await loginLink.click().catch(() => undefined);
-        progress.stage = "espera apÃ³s abrir o login";
+        progress.stage = "espera após abrir o login";
         await page.waitForTimeout(500);
-        progress.stage = "localizaÃ§Ã£o dos campos";
+        progress.stage = "localização dos campos";
         emailInput = page.locator(emailSelector).first();
         passwordInput = page.locator(passwordSelector).first();
       }
     }
 
-    progress.stage = "verificaÃ§Ã£o dos campos";
+    progress.stage = "verificação dos campos";
     if (!(await passwordInput.count())) {
       const loginUrls = toomicsLoginUrls(listingUrl, page.url(), discoveredLoginUrls);
 
       for (const loginUrl of loginUrls) {
         const trace: ToomicsLoginTraceStep[] = [{ type: "navegação", page: safeToomicsPageLabel(loginUrl), result: "iniciada" }];
-        progress.stage = "abertura da pÃ¡gina de login";
+        progress.stage = "abertura da página de login";
         const response = await page.goto(loginUrl, {
           waitUntil: "domcontentloaded",
           timeout: PAGE_TIMEOUT_MS,
         });
         trace.push(...await toomicsDocumentRedirectTrace(response));
-        progress.stage = "espera da pÃ¡gina de login";
+        progress.stage = "espera da página de login";
         await waitForRenderedPage(page);
         trace.push({ type: "página", page: safeToomicsPageLabel(page.url()), result: "renderizada" });
-        progress.stage = "espera dos campos do formulÃ¡rio";
+        progress.stage = "espera dos campos do formulário";
         await page
           .locator('input[type="email"], input[type="password"], #user_id, #user_pw')
           .first()
           .waitFor({ state: "attached", timeout: 3_000 })
           .catch(() => undefined);
 
-        progress.stage = "localizaÃ§Ã£o do link de login";
+        progress.stage = "localização do link de login";
         const emailFormToggleResult = await revealToomicsEmailLoginForm(page);
         if (emailFormToggleResult !== "not-found") {
           trace.push({
@@ -556,7 +559,7 @@ async function loginToomics(
             loginClickError = normalError;
             if (error instanceof Error && error.name === "TimeoutError") {
               try {
-                progress.stage = "clique forÃ§ado no link de login";
+                progress.stage = "clique forçado no link de login";
                 await loginLink.click({ force: true, timeout: 1_500, noWaitAfter: true });
                 loginClicked = true;
                 loginClickMode = "forÃ§ado";
@@ -568,10 +571,10 @@ async function loginToomics(
           }
           postClickPage = safeToomicsPageLabel(page.url());
           trace.push({ type: "clique", page: postClickPage, result: loginClickMode ?? loginClickError ?? "não concluído" });
-          progress.stage = "espera apÃ³s abrir o login";
+          progress.stage = "espera após abrir o login";
           await page.waitForTimeout(500);
           page.off("popup", recordPopup);
-          progress.stage = "localizaÃ§Ã£o dos campos";
+          progress.stage = "localização dos campos";
           loginEmail = page.locator(emailSelector).first();
           loginPassword = page.locator(passwordSelector).first();
           emailFields = await loginEmail.count();
@@ -621,30 +624,34 @@ async function loginToomics(
     }
 
     if (!(await emailInput.count()) || !(await passwordInput.count())) {
-      return "formulÃ¡rio de login nÃ£o encontrado";
+      return "formulário de login não encontrado";
     }
 
     progress.stage = "preenchimento do e-mail";
     await emailInput.fill(email, { force: true });
     progress.stage = "preenchimento da senha";
     await passwordInput.fill(password, { force: true });
-    progress.stage = "localizaÃ§Ã£o do botÃ£o de login";
+    progress.stage = "localização do botão de login";
     const submit = page.locator(
-      'form:has(#user_id) button[type="submit"]:visible, form:has(#user_id) input[type="submit"]:visible, button:has-text("Login"):visible, button:has-text("Entrar"):visible, button:has-text("ë¡ê·¸ì¸"):visible',
+      'form:has(#user_id) button[type="submit"]:visible, form:has(#user_id) input[type="submit"]:visible, button:has-text("Login"):visible, button:has-text("Entrar"):visible, button:has-text("로그인"):visible',
     ).last();
     const submitButton = await submit.count()
       ? submit
       : page.locator('form:has(#user_id) button[type="submit"], form:has(#user_id) input[type="submit"]').last();
-    if (!(await submitButton.count())) return "botÃ£o de login nÃ£o encontrado";
+    if (!(await submitButton.count())) return "botão de login não encontrado";
 
-    progress.stage = "envio do formulÃ¡rio";
+    progress.stage = "envio do formulário";
+    let clickFailed = false;
     await Promise.all([
-      submitButton.click({ force: true }).catch(() => undefined),
+      submitButton.click({ force: true }).catch(error => {
+        clickFailed = true;
+        traceAccess("login_submit_failed", { failure: failureKind(error) });
+      }),
       page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined),
     ]);
     await page.waitForTimeout(1_000);
 
-    progress.stage = "verificaÃ§Ã£o do resultado do login";
+    progress.stage = "verificação do resultado do login";
     const readLoginState = () => page.evaluate(() => {
       const text = (document.body?.innerText || "").replace(/\s+/g, " ").toLocaleLowerCase();
       const hasPassword = Array.from(document.querySelectorAll('input[type="password"]'))
@@ -655,7 +662,7 @@ async function loginToomics(
             Number.parseFloat(style.opacity || "1") > 0 && rect.width > 2 && rect.height > 2;
         });
       const hasCaptcha = /captcha|recaptcha|are you human|verifique que/.test(text);
-      const hasError = /invalid password|incorrect|senha invÃ¡lida|email invÃ¡lido|ë¡ê·¸ì¸ ì¤í¨/.test(text);
+      const hasError = /invalid password|incorrect|senha inválida|email inválido|로그인 실패/.test(text);
       return { hasPassword, hasCaptcha, hasError };
     });
     let state = await readLoginState();
@@ -675,19 +682,26 @@ async function loginToomics(
         page: submittedAttempt.postSubmitPage,
         emailFields: await page.locator(emailSelector).count().catch(() => 0),
         passwordFields: await page.locator(passwordSelector).count().catch(() => 0),
-        result: `resultado apÃ³s envio: ${postSubmitState}`,
+        result: `resultado após envio: ${postSubmitState}`,
       });
     }
-    if (state.hasCaptcha) return "captcha ou verificaÃ§Ã£o manual necessÃ¡ria";
-    if (state.hasError || state.hasPassword) return "login rejeitado";
-    return "login concluÃ­do";
+    traceAccess("login_result", { postSubmitState, clickFailed });
+    return describeLoginResult(postSubmitState, clickFailed);
   } catch (error) {
     const errorName = error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name)
       ? error.name
       : "UnknownError";
-    const message = error instanceof Error ? error.message.split("\n")[0].slice(0, 160) : "erro desconhecido";
-    return `erro no login [${errorName}] (etapa: ${progress.stage}; ${message})`;
+    traceAccess("login_exception", { failure: failureKind(error) });
+    return `erro no login [${errorName}] (etapa: ${progress.stage})`;
   }
+}
+
+export function describeLoginResult(state: ToomicsLoginPostSubmitState, clickFailed: boolean): string {
+  if (state === "captcha-detectado") return "verificação manual detectada";
+  if (clickFailed) return "envio do login não confirmado";
+  if (state === "mensagem-de-erro-detectada") return "mensagem de erro no login";
+  if (state === "campo-de-senha-ainda-visivel") return "formulário ainda visível";
+  return "login não confirmado";
 }
 
 /**
@@ -1821,13 +1835,24 @@ export async function openBrowserListing(
 ): Promise<BrowserListingSession> {
   assertMonitorPlatformEnabled(platform);
   signal?.throwIfAborted();
-  const context = await getBrowserContext();
+  const reusedContext = Boolean(contextPromise);
+  const context = await getBrowserContext().catch(error => {
+    traceAccess("context_unavailable", { failure: failureKind(error), reusedContext });
+    throw error;
+  });
+  traceAccess("context_ready", { reusedContext, version: context.browser()?.version() ?? null });
+  await countSessionCookies(context, listingUrl, "cookies_initial");
   signal?.throwIfAborted();
-  let page = await context.newPage();
+  let page = await context.newPage().catch(error => {
+    traceAccess("page_creation_failed", { failure: failureKind(error) });
+    throw error;
+  });
+  let navigationStage = "listing_initial";
   const onAbort = () => { void page.close().catch(() => undefined); };
   signal?.addEventListener("abort", onAbort, { once: true });
   let pageCrashed = false;
   const setupPage = async (nextPage: Page) => {
+    observeDocuments(nextPage, () => navigationStage);
     nextPage.setDefaultTimeout(8_000);
     nextPage.on("crash", () => {
       pageCrashed = true;
@@ -1850,7 +1875,7 @@ export async function openBrowserListing(
     await waitForRenderedPage(page);
     signal?.throwIfAborted();
 
-    let authentication = "nÃ£o aplicÃ¡vel";
+    let authentication = "não aplicável";
     let authenticationFailureStage: string | undefined;
     let authenticationAttempts: ToomicsLoginAttemptDiagnostic[] | undefined;
     if (platform === "toomics") {
@@ -1864,10 +1889,13 @@ export async function openBrowserListing(
       signal?.throwIfAborted();
       await setupPage(page);
       authenticationAttempts = [];
-      const loginProgress: ToomicsLoginProgress = { stage: "preparaÃ§Ã£o do login" };
+      navigationStage = "login_document";
+      await countSessionCookies(context, listingUrl, "cookies_before_login");
+      const loginProgress: ToomicsLoginProgress = { stage: "preparação do login" };
       authentication = await loginToomics(
         page, listingUrl, discoveredLoginUrls, authenticationAttempts, loginProgress,
       );
+      await countSessionCookies(context, listingUrl, "cookies_after_login");
       if (authentication.startsWith("erro no login")) authenticationFailureStage = loginProgress.stage;
       await page.close().catch(() => undefined);
       signal?.throwIfAborted();
@@ -1876,6 +1904,7 @@ export async function openBrowserListing(
       page = await context.newPage();
       signal?.throwIfAborted();
       await setupPage(page);
+      navigationStage = "listing_after_login";
       await page.goto(listingUrl, {
         waitUntil: "domcontentloaded",
         timeout: PAGE_TIMEOUT_MS,
@@ -1918,6 +1947,13 @@ export async function openBrowserListing(
     if (authenticationAttempts?.length) diagnostics.authenticationAttempts = authenticationAttempts;
     if (!koreanFontLoaded) diagnostics.signals.push("korean-font-unavailable");
     const candidates = await findRenderedChapters(page, platform);
+    traceAccess("rendered_listing", {
+      cards: candidates.length, visibleImages: diagnostics.visibleImageCount,
+      cloudflarePage: /attention required.*cloudflare/i.test(diagnostics.pageTitle),
+      cloudflareSignal: diagnostics.signals.includes("cloudflare"),
+      accessDenied: diagnostics.signals.includes("access-denied"),
+      auth: authentication.startsWith("erro no login") ? "exception" : authentication,
+    });
     const enriched = enrichChapterSubtitles(await page.content(), listingUrl, platform, candidates);
 
     return {
@@ -1972,6 +2008,7 @@ export async function openBrowserListing(
     await page.close().catch(() => undefined);
     // Cancelling a diagnostic must never reset the shared browser.
     signal?.throwIfAborted();
+    traceAccess("browser_failure", { navigationStage, pageCrashed, failure: failureKind(error) });
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (pageCrashed || /page crashed|target page, context or browser has been closed/i.test(errorMessage)) {
       await resetBrowserAfterCrash();

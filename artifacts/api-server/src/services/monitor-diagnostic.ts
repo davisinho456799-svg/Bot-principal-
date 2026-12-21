@@ -1,3 +1,4 @@
+import { traceLookup } from "./monitor-access-trace";
 import { db } from "@workspace/db";
 import { monitorConfigTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
@@ -57,7 +58,9 @@ function safeAuthenticationStatus(value: string): string {
     "botÃ£o de login nÃ£o encontrado",
     "captcha ou verificaÃ§Ã£o manual necessÃ¡ria",
     "login rejeitado",
-    "login concluÃ­do",
+    "não aplicável", "credenciais não configuradas", "formulário de login não encontrado",
+    "botão de login não encontrado", "verificação manual detectada", "envio do login não confirmado",
+    "mensagem de erro no login", "formulário ainda visível", "login não confirmado",
   ]);
   if (knownStatuses.has(value)) return value;
   if (value.startsWith("erro no login")) {
@@ -164,7 +167,8 @@ export async function runMonitorDiagnostic(workId?: number) {
       let phaseStarted = performance.now();
       let phase: "listing" | "capture" = "listing";
       try {
-        session = await openBrowserListing(work.listingUrl, work.platform as MonitorPlatform, true, signal);
+        session = await traceLookup(work, fields => logger.info({ ...fields, roundId }, "Diagnóstico do monitor"),
+          () => openBrowserListing(work.listingUrl, work.platform as MonitorPlatform, true, signal));
         ensureWithinDeadline();
         row.lookupMs = Math.round(performance.now() - phaseStarted);
         if (session.diagnostics) {
@@ -223,7 +227,7 @@ export async function runMonitorDiagnostic(workId?: number) {
         row.cleanupMs = Math.round(performance.now() - cleanupStarted);
         row.durationMs = Math.round(performance.now() - workStarted);
         results.push(row);
-        logger.info({ event: "image_monitor_diagnostic_work_completed", roundId, ...row }, "Tempo de diagnÃ³stico por obra");
+        logger.info({ event: "image_monitor_diagnostic_work_completed", roundId, ...row, ...(work.platform === "toomics" ? { browser: undefined, issue: row.issue?.stage } : {}) }, "Tempo de diagnÃ³stico por obra");
       }
     }
     const report = {

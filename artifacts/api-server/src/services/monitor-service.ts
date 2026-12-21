@@ -1,3 +1,4 @@
+import { failureKind, httpEvidence, traceAccess, traceLookup } from "./monitor-access-trace";
 import { failedCheck, fetchPageHtml, ListingHttpError, pendingLinkStatus, waitingForRetry } from "./monitor-listing";
 import { and, eq, or } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -228,7 +229,12 @@ async function reportProgress(
   }
 }
 
-async function fetchListing(
+function fetchListing(work: typeof monitoredWorksTable.$inferSelect, progress?: MonitorProgressReporter) {
+  return traceLookup(work, fields => logger.info(fields, "Diagnóstico do monitor"),
+    () => fetchListingWithTrace(work, progress));
+}
+
+async function fetchListingWithTrace(
   work: typeof monitoredWorksTable.$inferSelect,
   progress?: MonitorProgressReporter,
 ): Promise<ListingSession> {
@@ -265,7 +271,8 @@ async function fetchListing(
     }
     await browserListing.close();
     logger.debug(
-      { workId: work.id, diagnostics: browserListing.diagnostics },
+      platform === "toomics" ? { workId: work.id, signals: browserListing.diagnostics.signals }
+        : { workId: work.id, diagnostics: browserListing.diagnostics },
       "Playwright encontrou a página, mas não encontrou capítulos",
     );
     const diagnostics = browserListing.diagnostics;
@@ -277,22 +284,34 @@ async function fetchListing(
       : "";
     await reportProgress(
       progress,
-      `O navegador não encontrou cards; URL final: ${diagnostics.finalUrl}; título: "${diagnostics.pageTitle || "sem título"}"; texto: ${diagnostics.bodyTextLength} caracteres; imagens visíveis: ${diagnostics.visibleImageCount}.${authentication}${signals}`,
+      platform === "toomics"
+        ? `O navegador não encontrou cards. Imagens visíveis: ${diagnostics.visibleImageCount}.${authentication}${signals}`
+        : `O navegador não encontrou cards; URL final: ${diagnostics.finalUrl}; título: "${diagnostics.pageTitle || "sem título"}"; texto: ${diagnostics.bodyTextLength} caracteres; imagens visíveis: ${diagnostics.visibleImageCount}.${authentication}${signals}`,
     );
     await reportProgress(progress, "Tentando o parser da plataforma.");
   } catch (error) {
     logger.warn(
-      { err: error, workId: work.id, platform },
+      platform === "toomics" ? { failure: failureKind(error), workId: work.id, platform }
+        : { err: error, workId: work.id, platform },
       "Playwright falhou; usando parser HTML como fallback",
     );
-    const reason = error instanceof Error
+    const reason = platform === "toomics" ? ` (${failureKind(error)})` : error instanceof Error
       ? ` (${error.message.split("\n")[0].slice(0, 160)})`
       : "";
     await reportProgress(progress, `A captura do navegador falhou${reason}; tentando o parser da plataforma.`);
   }
 
   // Both parsers interpret the same document. A failed download cannot be parsed.
-  context.html = await fetchPageHtml(context.listingUrl, platform);
+  try {
+    context.html = await fetchPageHtml(context.listingUrl, platform, response =>
+      traceAccess("html_fetch", {
+        ...httpEvidence(response.status, response.headers.get("cf-mitigated") === "challenge", response.headers.has("cf-ray")),
+        redirected: response.redirected, browserSession: false,
+      }));
+  } catch (error) {
+    if (!(error instanceof ListingHttpError)) traceAccess("html_failure", { failure: failureKind(error) });
+    throw error;
+  }
   const specificParser = parserForPlatform(work.platform);
 
   if (specificParser) {
