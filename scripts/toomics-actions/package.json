@@ -1,0 +1,11 @@
+{
+  "name": "toomics-public-diagnostic",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "pino": "9.14.0",
+    "playwright-core": "1.56.1",
+    "tsx": "4.21.0"
+  }
+}

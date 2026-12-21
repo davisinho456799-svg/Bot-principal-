@@ -1,0 +1,83 @@
+name: Toomics public diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/toomics-actions]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: toomics-public-listing
+  cancel-in-progress: false
+
+jobs:
+  toomics-listing:
+    if: github.run_attempt == 1 && vars.TOOMICS_APPROVED_SHA == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      NODE_ENV: production
+      TOOMICS_APPROVED_SHA: ${{ vars.TOOMICS_APPROVED_SHA }}
+      TOOMICS_PERIODIC: ${{ vars.TOOMICS_PERIODIC }}
+      TOOMICS_INTERVAL_HOURS: ${{ vars.TOOMICS_INTERVAL_HOURS }}
+      TOOMICS_CLEAR_UNTIL: ${{ vars.TOOMICS_CLEAR_UNTIL }}
+      TOOMICS_REVIEWED_RUN: ${{ vars.TOOMICS_REVIEWED_RUN }}
+      TOOMICS_PAUSE_UNTIL: ${{ vars.TOOMICS_PAUSE_UNTIL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/toomics-actions/gate.mjs locate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: steps.history.outputs.previous != '0'
+        with:
+          name: toomics-state-${{ steps.history.outputs.previous }}
+          run-id: ${{ steps.history.outputs.previous }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/previous-toomics
+      - id: policy
+        env:
+          PREVIOUS: ${{ steps.history.outputs.previous }}
+        run: node scripts/toomics-actions/gate.mjs
+      - name: Preparar e testar offline
+        if: steps.policy.outputs.run == 'true'
+        run: |
+          bash scripts/toomics-actions/prepare.sh
+          chrome="$(command -v google-chrome)"
+          test -x "$chrome"
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP/toomics-probe"
+          CHROME_PATH="$chrome" node --import tsx --test scripts/toomics-actions/probe.test.mjs
+          mkdir -m 700 "$RUNNER_TEMP/toomics-state"
+      - name: Consultar uma listagem pública
+        id: live
+        if: steps.policy.outputs.run == 'true' && github.run_attempt == 1
+        working-directory: ${{ runner.temp }}/toomics-probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOMICS_POLICY_READER: ${{ secrets.TOOMICS_POLICY_READER }}
+          PROBE_APPROVED: ${{ steps.policy.outputs.run }}
+          APPROVED_RUN: ${{ steps.policy.outputs.approved_run }}
+          PREVIOUS: ${{ steps.history.outputs.previous }}
+          TOOMICS_LAST_CHAPTER: ${{ vars.TOOMICS_LAST_CHAPTER }}
+        run: node scripts/toomics-actions/run.mjs
+      - name: Sem consulta externa
+        if: always() && steps.live.outputs.not_sent == 'true'
+        run: echo "A etapa final não iniciou uma consulta."
+      - name: Preservar prazos inclusive após recusa
+        if: always() && steps.live.outputs.not_sent != 'true' && (steps.live.outcome == 'success' || steps.live.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: toomics-state-${{ github.run_id }}
+          path: ${{ runner.temp }}/toomics-state/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: false

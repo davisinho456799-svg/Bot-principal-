@@ -1,0 +1,31 @@
+import { appendFileSync, writeFileSync } from "node:fs";
+import { singleRequest, githubReader, loadState, nextState } from "./gate.mjs";
+
+const env = process.env;
+const read = githubReader(env, env.GH_TOKEN);
+const policy = githubReader(env, env.TOOMICS_POLICY_READER);
+delete env.GH_TOKEN;
+delete env.TOOMICS_POLICY_READER;
+
+try {
+  const { register } = await import("tsx/esm/api");
+  register();
+  const { probe, summary } = await import("./probe.mjs");
+  const state = loadState(env);
+  const lock = singleRequest(env, read, policy, state, fetch);
+  const report = summary(await probe({baseline: env.TOOMICS_LAST_CHAPTER, request: lock.request}));
+  if (lock.started === null) {
+    appendFileSync(env.GITHUB_OUTPUT, "not_sent=true\n");
+    throw Error();
+  }
+  const record = nextState(env, state, report, lock.started);
+  writeFileSync(env.RUNNER_TEMP + "/toomics-state/state.json", JSON.stringify(record), {flag:"wx",mode:0o600});
+  const line = JSON.stringify(report);
+  console.log(line);
+  appendFileSync(env.GITHUB_STEP_SUMMARY, "### Toomics — diagnóstico HTTP público\n\n    " + line + "\n\n    " + JSON.stringify(record) + "\n");
+  if (report.result !== "listing") process.exitCode = 1;
+} catch {
+  // No artifact after a potentially started probe blocks subsequent runs.
+  console.error("Consulta bloqueada ou estado indisponível. Revisão necessária.");
+  process.exitCode = 1;
+}
