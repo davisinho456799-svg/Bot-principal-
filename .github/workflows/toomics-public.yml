@@ -1,0 +1,15 @@
+# Registro manual na branch padrão bot. Para o diagnóstico autorizado,
+# selecione dev/toomics-actions no menu "Use workflow from".
+name: Toomics public diagnostic
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  # O monitor reconhece este nome e ignora tentativas puladas no histórico.
+  toomics-listing:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Registro manual sem consulta."
