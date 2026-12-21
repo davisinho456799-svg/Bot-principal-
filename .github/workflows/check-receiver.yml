@@ -27,6 +27,13 @@ jobs:
           const probe = await get('/exec',{method:'PUT',body:JSON.stringify({cmd:"node -e \"const fs=require('fs');const s=fs.readFileSync('artifacts/api-server/compiled-worker/index.mjs','utf8');console.log(s.includes('monitor_access') && s.includes('listing_after_login')?'new':'old')\""})});
           const build=probe.exec.stdout.trim();
           console.log('compiled',build==='new');
+          const cmd="node -e 'eval(Buffer.from(\""+Buffer.from("const fs=require('fs'),crypto=require('crypto');console.log([[\"artifacts/api-server/src/services/browser-chapter-capture.ts\",\"990c4a21e11f375c53469080ba2896ec13da1395\"],[\"artifacts/api-server/src/services/monitor-access-trace.ts\",\"f4dc77e95eabe40e76adfe189051820da737e7fd\"],[\"artifacts/api-server/src/services/monitor-diagnostic.ts\",\"1806bedf88d888dc7701efa201299afc1ff51752\"],[\"artifacts/api-server/src/services/monitor-listing.ts\",\"fb02ea364cdc21f7bf84d049cbbbf1085e069c28\"],[\"artifacts/api-server/src/services/monitor-service.ts\",\"22ed6e64d4a39871812a655e100c10aec78fc6c6\"]].every(([path,sha])=>{const buf=fs.readFileSync(path);return crypto.createHash('sha1').update('blob '+buf.length+String.fromCharCode(0)).update(buf).digest('hex')===sha})?'match':'incomplete')").toString('base64')+"\",\"base64\").toString())'";
+          const hashes=await get('/exec',{method:'PUT',body:JSON.stringify({cmd})});
+          const verified=hashes.exec.stdout.trim()==='match';
+          console.log('health sources verified',verified);
+          if(verified && build==='old' && rev==='5664729b400f7cc2b97fbc3ac2dcc7a2be8cd317' && process.env.GITHUB_RUN_ATTEMPT==='1' && '${{ github.event.before }}'==='f0307dc9da84f30468ea8adc3559362ecc2bd7a4'){
+            console.log('restart',(await get('/restart',{method:'PUT'})).status);
+          }
           const terminal = app(await get('/logs')).terminal;
           const log = terminal?.big || terminal?.small || '';
           const start=Date.parse(app(await get('/status')).startedAt);
