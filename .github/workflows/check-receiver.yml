@@ -32,6 +32,8 @@ jobs:
           const start=Date.parse(app(await get('/status')).startedAt);
           const rows=log.split(/\r?\n/).flatMap(line=>{try{return [JSON.parse(line.slice(line.indexOf('{')))]}catch{return []}}).filter(x=>x && x.time>=start);
           console.log('ready',rows.some(x=>x.msg?.includes('ClientReady foi recebido')), 'buildFailed',log.includes('Failed to start the compiled Discord worker'));
+          for(const x of rows.filter(x=>x.event==='worker_build').slice(-9))console.log('build',...[x.phase,x.status,x.code].map(v=>/^[a-zA-Z0-9._-]{1,50}$/.test(v)?v:'-'));
+          console.log("health",JSON.stringify({start,build:log.includes('Rebuilding compiled'),oom:/heap out of memory|oom-kill/i.test(log),error:/Cannot find module|cannot resolve/i.test(log),failure:log.includes('Failed to start the compiled Discord worker')}));
           const next=rows.filter(x=>x.event==='image_monitor_next_check_scheduled').at(-1);
           if(next && Number.isFinite(Date.parse(next.nextCheckAt))) console.log('schedule',new Date(next.nextCheckAt).toISOString());
           for (const row of rows.filter(x=>x.event==='monitor_access' && x.platform==='toomics').slice(-70)){
