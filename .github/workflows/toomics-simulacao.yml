@@ -1,0 +1,35 @@
+name: Toomics - testes simulados
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    if: github.ref == 'refs/heads/bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f619928e8e883e80cd87a5112929d47e54e885fd
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Preparar dependências
+        run: bash scripts/toomics-actions/prepare.sh
+      - name: Testar apenas com respostas simuladas
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/toomics-probe"
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+          test -x "$CHROME_PATH"
+          node --import tsx --test --test-reporter=tap scripts/toomics-actions/probe.test.mjs | tee "$RUNNER_TEMP/result.tap"
+          grep -qx '# pass 40' "$RUNNER_TEMP/result.tap"
+          grep -qx '# fail 0' "$RUNNER_TEMP/result.tap"
+          echo "40 testes simulados aprovados. Acesso real não avaliado." >> "$GITHUB_STEP_SUMMARY"
