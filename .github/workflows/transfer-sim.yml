@@ -1,0 +1,41 @@
+name: Transferência simulada Toomics
+on:
+  workflow_dispatch:
+    inputs:
+      workflow_id:
+        description: ID deste workflow
+        required: true
+        type: string
+permissions: {}
+jobs:
+  fixture:
+    if: github.repository == 'davisinho456799-svg/Bot-principal-' && github.ref == 'refs/heads/bot' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Assinar dados fictícios
+        env:
+          WF_ID: ${{ inputs.workflow_id }}
+        run: |
+          node --input-type=module <<'JS'
+          import {generateKeyPairSync,sign,randomUUID} from 'node:crypto'
+          import {writeFileSync} from 'node:fs'
+          const {privateKey,publicKey}=generateKeyPairSync('ed25519')
+          const env=process.env
+          const workflow=Number(env.WF_ID)
+          if(!Number.isSafeInteger(workflow)||workflow<=0) throw Error('ID inválido')
+          const chapters=['701','702','703.5'].map((chapter,i)=>({
+            chapter,episode:String(80000+i),key:'toomics|someone stop her|'+chapter,
+            images:['https://thumb.toomics.com/'+chapter+'.jpg']
+          }))
+          const payload={id:1,platform:'toomics',title:'Someone Stop Her!',listingUrl:'https://www.toomics.com/uplmscg/episode/toon/7189',toonId:'7189',chapters}
+          const data=JSON.stringify({version:1,repo:env.GITHUB_REPOSITORY,workflow,run:Number(env.GITHUB_RUN_ID),attempt:1,sha:env.GITHUB_SHA,issued:Date.now(),id:randomUUID(),payload,simulation:true})
+          writeFileSync('result.json',JSON.stringify({data,signature:sign(null,Buffer.from(data),privateKey).toString('base64')}),{flag:'wx'})
+          console.log('TEST_PUBLIC_KEY='+publicKey.export({type:'spki',format:'der'}).toString('base64'))
+          JS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: simulated-result-${{ github.run_id }}
+          path: result.json
+          retention-days: 1
+          if-no-files-found: error
