@@ -1,0 +1,45 @@
+name: Discloud status (somente leitura)
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  status:
+    if: github.repository == 'davisinho456799-svg/Bot-principal-' && github.ref == 'refs/heads/bot' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Consultar BotPrincipal
+        env:
+          DISCLOUD_TOKEN: ${{ secrets.DISCLOUD_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const id = '1790572666269'
+          const token = process.env.DISCLOUD_TOKEN
+          if (!token) { console.error('Segredo indisponível'); process.exit(1) }
+          async function get(path) {
+            const res = await fetch('https://api.discloud.app/v2/app/' + id + path, {
+              method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
+              headers: {'api-token': token}
+            })
+            console.log(path ? 'Status HTTP' : 'Aplicação HTTP', res.status)
+            if (!res.ok) throw Error()
+            const data = await res.json()
+            if (data.status === 'error') throw Error()
+            const app = Array.isArray(data.apps) ? data.apps.find(a => String(a.id) === id) : data.apps
+            if (!app || (app.id != null && String(app.id) !== id)) throw Error()
+            return app
+          }
+          try {
+            const app = await get('')
+            if (typeof app.online !== 'boolean') throw Error()
+            console.log('BotPrincipal', app.online ? 'online' : 'offline')
+            const stats = await get('/status')
+            for (const [name,value] of [['CPU',stats.cpu],['RAM',stats.memory ?? stats.ram]]) {
+              const safe = /^(?:\d{1,8}(?:[.,]\d{1,4})?\s?(?:%|[KMGT]?i?B)?)(?: ?\/ ?\d{1,8}(?:\.\d+)? ?[KMGT]?i?B)?$/i
+              console.log(name, safe.test(String(value)) ? String(value) : 'indisponível')
+            }
+          } catch {
+            console.error('Diagnóstico incompleto. Resposta omitida por segurança.')
+            process.exitCode = 1
+          }
+          JS
