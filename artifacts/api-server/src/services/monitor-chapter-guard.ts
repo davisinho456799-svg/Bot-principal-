@@ -58,3 +58,21 @@ export function isAbsurdChapterOutlier(
     number - highestKnown > OUTLIER_MIN_GAP &&
     number > highestKnown * OUTLIER_MULTIPLIER;
 }
+/** Only published records are eligible for a Discord history preview. */
+export function historyNumbers(rows: readonly ChapterNumberRecord[]): number[] {
+  const valid = rows.filter(row => /^\d+(?:[.,]\d+)?$/.test(row.number.trim()));
+  const trusted = new Set(trustedChapterNumbers(valid.map(row => row.number)));
+  return [...new Set(valid.filter(row => row.publishedAt)
+    .map(row => numericChapterNumber(row.number))
+    .filter((n): n is number => n !== null && trusted.has(n)))].sort((a, b) => b - a);
+}
+
+export function historyMatch(content: string, title: string, numbers: readonly number[]) {
+  const prefix = `**${title}** · `;
+  if (!content.startsWith(prefix)) return false;
+  const match = /^(\d+) capítulos? novos? · capítulos? ([\d.]+(?:, [\d.]+)*)(?: · |$)/u.exec(content.slice(prefix.length));
+  if (!match) return false;
+  const chapters = match[2]!.split(", ");
+  return Number(match[1]) === chapters.length && chapters.every(value =>
+    /^\d+(?:\.\d+)?$/.test(value) && numbers.includes(Number(value)));
+}

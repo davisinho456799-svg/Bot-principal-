@@ -1,0 +1,23 @@
+name: Testar histórico privado
+on:
+  push:
+    branches: [fix/monitor-historico-privado]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          mkdir -p "$RUNNER_TEMP/check"
+          cp -r artifacts/api-server/src "$RUNNER_TEMP/check/"
+          cd "$RUNNER_TEMP/check"
+          npm install --ignore-scripts --no-audit --no-fund vitest@3.2.6 discord.js@14 drizzle-orm@0.44.7
+          node_modules/.bin/vitest run src/services/discord-command-service.test.ts src/services/monitor-chapter-guard.test.ts
