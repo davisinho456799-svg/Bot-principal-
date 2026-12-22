@@ -16,14 +16,20 @@ jobs:
       - name: Assinar dados fictícios
         env:
           WF_ID: ${{ inputs.workflow_id }}
+          SIGN_KEY: ${{ secrets.TOOMICS_SIGNING_PRIVATE_KEY }}
         run: |
           node --input-type=module <<'JS'
-          import {generateKeyPairSync,sign,randomUUID} from 'node:crypto'
+          import {createHash,createPublicKey,createPrivateKey,sign,randomUUID} from 'node:crypto'
           import {writeFileSync} from 'node:fs'
-          const {privateKey,publicKey}=generateKeyPairSync('ed25519')
+          let privateKey
+          try { privateKey=createPrivateKey(process.env.SIGN_KEY) }
+          catch { throw Error('Segredo ausente ou formato inválido') }
+          delete process.env.SIGN_KEY
+          const der=createPublicKey(privateKey).export({type:'spki',format:'der'})
+          if(privateKey.asymmetricKeyType!=='ed25519'||createHash('sha256').update(der).digest('hex')!=='ca58e82b2230ef7992202e23a7b1653867b0cbb5e1ca5b971a12bed442964f23') throw Error('Chave incompatível com a Discloud')
           const env=process.env
           const workflow=Number(env.WF_ID)
-          if(!Number.isSafeInteger(workflow)||workflow<=0) throw Error('ID inválido')
+          if(workflow!==464199573) throw Error('ID inválido')
           const chapters=['701','702','703.5'].map((chapter,i)=>({
             chapter,episode:String(80000+i),key:'toomics|someone stop her|'+chapter,
             images:['https://thumb.toomics.com/'+chapter+'.jpg']
@@ -31,7 +37,7 @@ jobs:
           const payload={id:1,platform:'toomics',title:'Someone Stop Her!',listingUrl:'https://www.toomics.com/uplmscg/episode/toon/7189',toonId:'7189',chapters}
           const data=JSON.stringify({version:1,repo:env.GITHUB_REPOSITORY,workflow,run:Number(env.GITHUB_RUN_ID),attempt:1,sha:env.GITHUB_SHA,issued:Date.now(),id:randomUUID(),payload,simulation:true})
           writeFileSync('result.json',JSON.stringify({data,signature:sign(null,Buffer.from(data),privateKey).toString('base64')}),{flag:'wx'})
-          console.log('TEST_PUBLIC_KEY='+publicKey.export({type:'spki',format:'der'}).toString('base64'))
+          console.log('Assinatura simulada concluída com a chave esperada')
           JS
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
