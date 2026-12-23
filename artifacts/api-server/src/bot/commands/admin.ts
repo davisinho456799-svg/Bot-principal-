@@ -1,3 +1,4 @@
+import { logger as protectedLog } from "../../lib/logger";
 import {
   ChatInputCommandInteraction,
   SlashCommandBuilder,
@@ -422,7 +423,7 @@ async function handleErros(interaction: ChatInputCommandInteraction) {
       } catch (err) {
         // O usuário pode fechar o modal ou o Discord pode expirar a interação.
         if (err instanceof Error && !err.message.includes("time")) {
-          console.warn("Erro ao navegar no histórico de erros", err);
+          protectedLog.warn({ err }, "Erro ao navegar no histórico de erros");
         }
       }
       return;

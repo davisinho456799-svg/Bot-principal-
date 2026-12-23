@@ -1,3 +1,4 @@
+import { logger as protectedLog } from "../lib/logger";
 /**
  * OCR — extrai texto de imagens.
  * Usa OCR.Space (https://ocr.space/OCRAPI) quando OCR_SPACE_API_KEY estiver configurado.
@@ -133,7 +134,7 @@ export async function extractTextFromUrl(imageUrl: string): Promise<string> {
     return text;
   } catch (err) {
     // OCR falhou — retorna vazio para não bloquear o pipeline
-    console.error("[OCR] extractTextFromUrl falhou:", err);
+    protectedLog.error({ err }, "[OCR] extractTextFromUrl falhou:");
     return "";
   }
 }
@@ -175,7 +176,7 @@ export async function extractTextFromUpload(imageUrl: string): Promise<string> {
     cache.set(cacheKey, { text, expires: Date.now() + CACHE_TTL });
     return text;
   } catch (err) {
-    console.error("[OCR] extractTextFromUpload falhou:", err);
+    protectedLog.error({ err }, "[OCR] extractTextFromUpload falhou:");
     return "";
   }
 }

@@ -1,4 +1,8 @@
 /// <reference lib="dom" />
+import { logger } from "../lib/logger";
+import { CapturePages, recoverPages } from "./capture-pages";
+import { trustedOrigin, signedIn, authState, type AuthState, authLabels, AuthenticationStopped, requireSession, checkAccessPage } from "./toomics-auth";
+import { type LookupLease, forbiddenResponse, ListingHttpError } from "./monitor-listing";
 
 import { countSessionCookies, failureKind, observeDocuments, traceAccess } from "./monitor-access-trace";
 import type { Browser, BrowserContext, Page, Request, Response } from "playwright";
@@ -110,6 +114,7 @@ export type BrowserListingDiagnostics = {
   visibleImageCount: number;
   signals: string[];
   authentication: string;
+  authState?: AuthState;
   authenticationFailureStage?: string;
   authenticationAttempts?: ToomicsLoginAttemptDiagnostic[];
 };
@@ -126,7 +131,8 @@ export type BrowserChapterSnapshot = BrowserChapter & {
 };
 
 let browserPromise: Promise<Browser> | null = null;
-let contextPromise: Promise<BrowserContext> | null = null;
+// Separate cookie jars. A page crash invalidates only its own context.
+const contexts = new Map<string, Promise<BrowserContext>>();
 let imageFilterSequence = 0;
 type Chromium = typeof import("playwright").chromium;
 let chromiumPromise: Promise<Chromium> | null = null;
@@ -169,11 +175,19 @@ async function getBrowser(): Promise<Browser> {
         browserPromise = null;
         throw error;
       });
+    const current = browserPromise;
+    void current.then(browser => browser.once?.("disconnected", () => {
+      if (browserPromise === current) {
+        browserPromise = null;
+        contexts.clear();
+      }
+    }), () => {});
   }
   return browserPromise;
 }
 
-async function getBrowserContext(): Promise<BrowserContext> {
+async function getBrowserContext(key: string): Promise<BrowserContext> {
+  let contextPromise = contexts.get(key);
   if (!contextPromise) {
     contextPromise = getBrowser()
       .then((browser) =>
@@ -188,9 +202,13 @@ async function getBrowserContext(): Promise<BrowserContext> {
         }),
       )
       .catch((error) => {
-        contextPromise = null;
+        if (contexts.get(key) === contextPromise) contexts.delete(key);
         throw error;
       });
+    contexts.set(key, contextPromise);
+    void contextPromise.then(context => context.once?.("close", () => {
+      if (contexts.get(key) === contextPromise) contexts.delete(key);
+    }), () => undefined);
   }
   return contextPromise;
 }
@@ -252,13 +270,6 @@ async function loadToomicsKoreanFont(page: Page): Promise<boolean> {
   }
 }
 
-async function resetBrowserAfterCrash(): Promise<void> {
-  const browser = await browserPromise?.catch(() => null);
-  browserPromise = null;
-  contextPromise = null;
-  await browser?.close().catch(() => undefined);
-}
-
 export function toomicsLoginUrls(listingUrl: string, currentPageUrl: string, discoveredLoginUrls: string[] = []): string[] {
   const origins: string[] = [];
   const urls: string[] = [];
@@ -266,8 +277,7 @@ export function toomicsLoginUrls(listingUrl: string, currentPageUrl: string, dis
   for (const candidate of discoveredLoginUrls) {
     try {
       const url = new URL(candidate, listingUrl);
-      if ((url.protocol === "https:" || url.protocol === "http:") &&
-          (url.hostname === "toomics.com" || url.hostname.endsWith(".toomics.com"))) {
+      if (trustedOrigin(url.href)) {
         const loginUrl = `${url.origin}${url.pathname}`;
         if (!urls.includes(loginUrl)) urls.push(loginUrl);
         if (!origins.includes(url.origin)) origins.push(url.origin);
@@ -286,8 +296,7 @@ export function toomicsLoginUrls(listingUrl: string, currentPageUrl: string, dis
     try {
       const url = new URL(candidate);
       if (
-        (url.protocol === "https:" || url.protocol === "http:") &&
-        (url.hostname === "toomics.com" || url.hostname.endsWith(".toomics.com"))
+        trustedOrigin(url.href)
       ) {
         const origin = url.origin;
         if (!origins.includes(origin)) origins.push(origin);
@@ -373,7 +382,9 @@ export const TOOMICS_LOGIN_LINK_SELECTOR =
 function safeToomicsPageLabel(value: string): string {
   try {
     const url = new URL(value);
-    return `${url.hostname}${url.pathname}`.slice(0, 160);
+    if (value === "about:blank" || value === "about:srcdoc") return value;
+    if (!trustedOrigin(value)) return "origem externa";
+    return url.hostname + (/^\/(?:[a-z]{2,3}\/)?(?:login|signin)\/?$/i.test(url.pathname) ? url.pathname : "/…");
   } catch {
     return "pÃ¡gina desconhecida";
   }
@@ -460,10 +471,12 @@ async function loginToomics(
   discoveredLoginUrls: string[] = [],
   attempts: ToomicsLoginAttemptDiagnostic[] = [],
   progress: ToomicsLoginProgress = { stage: "preparação do login" },
-): Promise<string> {
+  checkDenial: () => void,
+  markSubmit: (action: string) => void,
+): Promise<AuthState> {
   const email = process.env.TOOMICS_EMAIL?.trim();
   const password = process.env.TOOMICS_PASSWORD;
-  if (!email || !password) return "credenciais não configuradas";
+  if (!email || !password) return "unknown";
 
   try {
     // `visible` is a Playwright locator pseudo-class, not an option accepted
@@ -504,6 +517,12 @@ async function loginToomics(
           waitUntil: "domcontentloaded",
           timeout: PAGE_TIMEOUT_MS,
         });
+        checkDenial();
+        await checkAccessPage(page);
+        if (await signedIn(page)) {
+          traceAccess("login_result", { authState: "confirmed", reusedSession: true });
+          return "confirmed";
+        }
         trace.push(...await toomicsDocumentRedirectTrace(response));
         progress.stage = "espera da página de login";
         await waitForRenderedPage(page);
@@ -624,13 +643,9 @@ async function loginToomics(
     }
 
     if (!(await emailInput.count()) || !(await passwordInput.count())) {
-      return "formulário de login não encontrado";
+      return "unknown";
     }
 
-    progress.stage = "preenchimento do e-mail";
-    await emailInput.fill(email, { force: true });
-    progress.stage = "preenchimento da senha";
-    await passwordInput.fill(password, { force: true });
     progress.stage = "localização do botão de login";
     const submit = page.locator(
       'form:has(#user_id) button[type="submit"]:visible, form:has(#user_id) input[type="submit"]:visible, button:has-text("Login"):visible, button:has-text("Entrar"):visible, button:has-text("로그인"):visible',
@@ -638,19 +653,58 @@ async function loginToomics(
     const submitButton = await submit.count()
       ? submit
       : page.locator('form:has(#user_id) button[type="submit"], form:has(#user_id) input[type="submit"]').last();
-    if (!(await submitButton.count())) return "botão de login não encontrado";
+    if (!(await submitButton.count())) return "unknown";
 
+    // Pin the validated nodes so navigation cannot retarget a locator during fill.
+    const [emailField, passwordField, button] = await Promise.all([
+      emailInput.elementHandle(), passwordInput.elementHandle(), submitButton.elementHandle(),
+    ]);
+    const origin = page.url();
+    const safeForm = async () => {
+      checkDenial();
+      return trustedOrigin(origin) && page.url() === origin &&
+      page.evaluate(([user, pass, submit]) => {
+        if (!(user instanceof HTMLInputElement) || !(pass instanceof HTMLInputElement) ||
+            pass.type !== "password" || !["email", "text"].includes(user.type)) return false;
+        const form = pass.form;
+        if (!form || (user as HTMLInputElement).form !== form ||
+            (submit as HTMLButtonElement).form !== form) return false;
+        const action = submit.hasAttribute("formaction") ? (submit as HTMLButtonElement).formAction : form.action;
+        const method = submit.hasAttribute("formmethod") ? (submit as HTMLButtonElement).formMethod : form.method;
+        return method.toLowerCase() === "post" && new URL(action).origin === location.origin &&
+          new URL(form.action).origin === location.origin;
+      }, [emailField, passwordField, button]).catch(() => false);
+    };
+    const unsafe = "unknown";
+    await checkAccessPage(page);
+    if (!await safeForm()) return unsafe;
+    progress.stage = "preenchimento do e-mail";
+    await emailField.fill(email);
+    if (!await safeForm()) return unsafe;
+    progress.stage = "preenchimento da senha";
+    await passwordField.fill(password);
+    if (!await safeForm()) return unsafe;
+
+    await checkAccessPage(page);
+    const action = await button.evaluate(node => {
+      const control = node as HTMLButtonElement;
+      return control.hasAttribute("formaction") ? control.formAction : control.form!.action;
+    });
+    markSubmit(action);
     progress.stage = "envio do formulário";
     let clickFailed = false;
     await Promise.all([
-      submitButton.click({ force: true }).catch(error => {
+      button.click().catch(error => {
         clickFailed = true;
         traceAccess("login_submit_failed", { failure: failureKind(error) });
       }),
       page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined),
     ]);
+    checkDenial();
     await page.waitForTimeout(1_000);
+    checkDenial();
 
+    await checkAccessPage(page);
     progress.stage = "verificação do resultado do login";
     const readLoginState = () => page.evaluate(() => {
       const text = (document.body?.innerText || "").replace(/\s+/g, " ").toLocaleLowerCase();
@@ -662,7 +716,7 @@ async function loginToomics(
             Number.parseFloat(style.opacity || "1") > 0 && rect.width > 2 && rect.height > 2;
         });
       const hasCaptcha = /captcha|recaptcha|are you human|verifique que/.test(text);
-      const hasError = /invalid password|incorrect|senha inválida|email inválido|로그인 실패/.test(text);
+      const hasError = /invalid password|incorrect (?:password|email|credentials)|senha inválida|email inválido|로그인 실패/.test(text);
       return { hasPassword, hasCaptcha, hasError };
     });
     let state = await readLoginState();
@@ -685,14 +739,14 @@ async function loginToomics(
         result: `resultado após envio: ${postSubmitState}`,
       });
     }
-    traceAccess("login_result", { postSubmitState, clickFailed });
-    return describeLoginResult(postSubmitState, clickFailed);
+    const stateCode = authState(postSubmitState, clickFailed, await signedIn(page));
+    traceAccess("login_result", { postSubmitState, clickFailed, authState: stateCode });
+    return stateCode;
   } catch (error) {
-    const errorName = error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name)
-      ? error.name
-      : "UnknownError";
+    checkDenial();
+    if (error instanceof AuthenticationStopped) return error.state;
     traceAccess("login_exception", { failure: failureKind(error) });
-    return `erro no login [${errorName}] (etapa: ${progress.stage})`;
+    return "unknown";
   }
 }
 
@@ -1832,14 +1886,20 @@ export async function openBrowserListing(
   platform: MonitorPlatform,
   retryAfterCrash = true,
   signal?: AbortSignal,
+  lease?: LookupLease,
 ): Promise<BrowserListingSession> {
   assertMonitorPlatformEnabled(platform);
   signal?.throwIfAborted();
-  const reusedContext = Boolean(contextPromise);
-  const context = await getBrowserContext().catch(error => {
+  const contextKey = platform === "toomics" ? "toomics" : "shared";
+  const reusedContext = contexts.has(contextKey);
+  const context = await getBrowserContext(contextKey).catch(error => {
     traceAccess("context_unavailable", { failure: failureKind(error), reusedContext });
     throw error;
   });
+  if (await recoverPages(context)) {
+    logger.warn({ platform, event: "page_recovery_failed" }, "Páginas pendentes de encerramento");
+    throw new Error("Falha ao recuperar páginas do navegador");
+  }
   traceAccess("context_ready", { reusedContext, version: context.browser()?.version() ?? null });
   await countSessionCookies(context, listingUrl, "cookies_initial");
   signal?.throwIfAborted();
@@ -1848,11 +1908,38 @@ export async function openBrowserListing(
     throw error;
   });
   let navigationStage = "listing_initial";
-  const onAbort = () => { void page.close().catch(() => undefined); };
-  signal?.addEventListener("abort", onAbort, { once: true });
+  let loginStarted = false;
+  let submitAction: string | undefined;
+  let denial: ListingHttpError | undefined;
+  const pages = new CapturePages(signal);
+  pages.track(page);
+  async function dispose() {
+    const failed = await pages.dispose();
+    if (failed) logger.warn({ platform, failed, event: "page_cleanup_failed" }, "Páginas retidas para recuperação");
+  }
+  function checkDenial() {
+    if (denial) throw denial;
+    lease?.check();
+  }
+
   let pageCrashed = false;
   const setupPage = async (nextPage: Page) => {
     observeDocuments(nextPage, () => navigationStage);
+    if (platform === "toomics") {
+      nextPage.on("response", response => {
+        if (denial || response.status() !== 403) return;
+        const request = response.request();
+        const document = request.isNavigationRequest() && request.frame() === nextPage.mainFrame();
+        const loginPost = navigationStage === "login_document" && request.method() === "POST" &&
+          ["fetch", "xhr"].includes(request.resourceType()) &&
+          submitAction !== undefined && request.url() === submitAction;
+        if (!document && !loginPost) return;
+        denial = forbiddenResponse(response.status(), response.headers()["retry-after"]);
+        if (denial) lease?.observe(denial);
+        // Abort pending form waits too. Never treat an unrelated image 403 as a document denial.
+        if (loginPost) void nextPage.close().catch(() => undefined);
+      });
+    }
     nextPage.setDefaultTimeout(8_000);
     nextPage.on("crash", () => {
       pageCrashed = true;
@@ -1865,43 +1952,62 @@ export async function openBrowserListing(
   };
 
   try {
-    if (signal?.aborted) onAbort();
     signal?.throwIfAborted();
     await setupPage(page);
     await page.goto(listingUrl, {
       waitUntil: "domcontentloaded",
       timeout: PAGE_TIMEOUT_MS,
     });
+    checkDenial();
     await waitForRenderedPage(page);
     signal?.throwIfAborted();
 
     let authentication = "não aplicável";
-    let authenticationFailureStage: string | undefined;
     let authenticationAttempts: ToomicsLoginAttemptDiagnostic[] | undefined;
-    if (platform === "toomics") {
+    checkDenial();
+    let sessionState: AuthState | undefined = platform === "toomics" ? "unknown" : undefined;
+    if (platform === "toomics") await checkAccessPage(page);
+    const authenticated = platform === "toomics" && await signedIn(page);
+    if (authenticated) {
+      sessionState = "confirmed";
+      authentication = authLabels[sessionState];
+      traceAccess("login_result", { authState: "confirmed", reusedSession: true });
+    }
+    const needsLogin = platform === "toomics" && !authenticated && trustedOrigin(page.url()) &&
+      Boolean(process.env.TOOMICS_EMAIL?.trim() && process.env.TOOMICS_PASSWORD) &&
+      !/attention required.*cloudflare|just a moment/i.test(await page.title()) &&
+      !(await findRenderedChapters(page, platform)).length;
+    if (platform === "toomics" && !authenticated) {
+      authentication = !process.env.TOOMICS_EMAIL?.trim() || !process.env.TOOMICS_PASSWORD
+        ? "credenciais não configuradas" : "login não confirmado";
+    }
+    if (needsLogin) {
       const discoveredLoginUrls = await discoverToomicsLoginUrls(page).catch(() => []);
       // Do not navigate the image-heavy listing page to the login flow.
       // Closing it first avoids keeping all chapter thumbnails alive while
       // Toomics creates the authentication page.
       await page.close().catch(() => undefined);
       pageCrashed = false;
-      page = await context.newPage();
+      page = pages.track(await context.newPage());
       signal?.throwIfAborted();
       await setupPage(page);
       authenticationAttempts = [];
+      loginStarted = true;
       navigationStage = "login_document";
       await countSessionCookies(context, listingUrl, "cookies_before_login");
       const loginProgress: ToomicsLoginProgress = { stage: "preparação do login" };
-      authentication = await loginToomics(
-        page, listingUrl, discoveredLoginUrls, authenticationAttempts, loginProgress,
+      sessionState = await loginToomics(
+        page, listingUrl, discoveredLoginUrls, authenticationAttempts, loginProgress, checkDenial, action => { submitAction = action; },
       );
+      checkDenial();
       await countSessionCookies(context, listingUrl, "cookies_after_login");
-      if (authentication.startsWith("erro no login")) authenticationFailureStage = loginProgress.stage;
+      authentication = authLabels[sessionState];
+      requireSession(sessionState);
       await page.close().catch(() => undefined);
       signal?.throwIfAborted();
 
       pageCrashed = false;
-      page = await context.newPage();
+      page = pages.track(await context.newPage());
       signal?.throwIfAborted();
       await setupPage(page);
       navigationStage = "listing_after_login";
@@ -1909,7 +2015,10 @@ export async function openBrowserListing(
         waitUntil: "domcontentloaded",
         timeout: PAGE_TIMEOUT_MS,
       });
+      checkDenial();
       await waitForRenderedPage(page);
+      await checkAccessPage(page);
+      if (!await signedIn(page)) throw new AuthenticationStopped("unknown");
     }
     const koreanFontLoaded = platform !== "toomics" || await loadToomicsKoreanFont(page);
     const diagnostics: BrowserListingDiagnostics = await page.evaluate(() => {
@@ -1943,7 +2052,7 @@ export async function openBrowserListing(
       };
     });
     diagnostics.authentication = authentication;
-    if (authenticationFailureStage) diagnostics.authenticationFailureStage = authenticationFailureStage;
+    if (sessionState) diagnostics.authState = sessionState;
     if (authenticationAttempts?.length) diagnostics.authenticationAttempts = authenticationAttempts;
     if (!koreanFontLoaded) diagnostics.signals.push("korean-font-unavailable");
     const candidates = await findRenderedChapters(page, platform);
@@ -1956,10 +2065,12 @@ export async function openBrowserListing(
     });
     const enriched = enrichChapterSubtitles(await page.content(), listingUrl, platform, candidates);
 
+    checkDenial();
     return {
       candidates: enriched.map(({ box: _box, ...chapter }) => chapter),
       diagnostics,
       async captureGroups(chapterIds, subtitles = [], pairTest = false) {
+        checkDenial();
         signal?.throwIfAborted();
         await applyCaptureSubtitles(page, subtitles);
         const selected = enriched
@@ -1972,6 +2083,7 @@ export async function openBrowserListing(
         const captured: CapturedChapterGroup[] = [];
 
         for (const group of groups) {
+          checkDenial();
           signal?.throwIfAborted();
           try {
             captured.push({
@@ -1979,6 +2091,8 @@ export async function openBrowserListing(
               image: await captureGroup(page, group, platform, pairTest),
             });
           } catch (error) {
+            checkDenial();
+            signal?.throwIfAborted();
             if (group.length === 1) throw error;
 
             // A site can move cards after a lazy load. Splitting only the
@@ -1989,6 +2103,8 @@ export async function openBrowserListing(
               group.slice(0, middle),
               group.slice(middle),
             ]) {
+              checkDenial();
+              signal?.throwIfAborted();
               captured.push({
                 chapterNumbers: smallerGroup.map((chapter) => chapter.number),
                 image: await captureGroup(page, smallerGroup, platform, pairTest),
@@ -1996,26 +2112,30 @@ export async function openBrowserListing(
             }
           }
         }
+        checkDenial();
         return captured;
       },
-      async close() {
-        signal?.removeEventListener("abort", onAbort);
-        await page.close().catch(() => undefined);
-      },
+      close: dispose,
     };
   } catch (error) {
-    signal?.removeEventListener("abort", onAbort);
-    await page.close().catch(() => undefined);
-    // Cancelling a diagnostic must never reset the shared browser.
+    await dispose();
+    if (signal?.aborted) traceAccess("listing_cancelled", { denied: !!denial });
+    checkDenial();
     signal?.throwIfAborted();
+    if (error instanceof AuthenticationStopped) {
+      traceAccess("authentication_stopped", { authState: error.state });
+      throw error;
+    }
     traceAccess("browser_failure", { navigationStage, pageCrashed, failure: failureKind(error) });
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (pageCrashed || /page crashed|target page, context or browser has been closed/i.test(errorMessage)) {
-      await resetBrowserAfterCrash();
-      if (retryAfterCrash) {
+      // A page crash does not invalidate sibling pages. Context close and
+      // browser disconnect events evict only the affected cached resources.
+      if (retryAfterCrash && platform !== "toomics") {
         return openBrowserListing(listingUrl, platform, false, signal);
       }
     }
+    if (loginStarted) throw new AuthenticationStopped("unknown");
     throw error;
   }
 }

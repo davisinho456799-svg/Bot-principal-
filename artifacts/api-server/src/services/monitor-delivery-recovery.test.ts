@@ -5,6 +5,7 @@ import {
   buildMonitorLinkDeltaPendingStatus,
   MONITOR_LINK_DELTA_PENDING_STATUS,
   runMonitor,
+  runTestNotification,
   runResendGroupNotification,
   runResendNotification,
 } from "./monitor-service";
@@ -111,6 +112,9 @@ describe("durable monitor delivery progress", () => {
   it("downloads a denied listing once and preserves the chapter cutoff during cooldown", async () => {
     const work = state.records.monitored_works[0];
     work.platform = "toomics";
+    // This simulated denial starts a process-wide pause. Keep other fixtures independent.
+    work.id = 403;
+    state.records.detected_chapters[0].workId = work.id;
     const cutoff = work.lastCheckedAt;
     state.listing.mockRejectedValue(new Error("browser unavailable"));
     const request = vi.fn(async () => new Response(null, { status: 403 }));
@@ -132,7 +136,8 @@ describe("durable monitor delivery progress", () => {
 
     await runMonitor();
 
-    expect(state.listing).toHaveBeenCalledWith("https://example.test/work", "toomics");
+    expect(state.listing).toHaveBeenCalledWith("https://example.test/work", "toomics", true, undefined,
+      expect.objectContaining({ observe: expect.any(Function), check: expect.any(Function) }));
     expect(outgoingRequest).toHaveBeenCalled();
   });
 
@@ -227,7 +232,7 @@ describe("durable monitor delivery progress", () => {
   it("sends a scheduled redirect warning once per work and URL", async () => {
     state.records.monitored_works[0].listingUrl = "https://toptoon.com/comic/ep_list/work";
     await installListing(["1"], new Date().toISOString().slice(0, 10), "https://www.google.com/url");
-    const send = vi.fn(async () => ({}));
+    const send = vi.fn(async (_payload: { content: string }) => ({}));
     const client = {
       channels: { fetch: vi.fn(async () => ({ isTextBased: () => true, send })) },
     } as any;
@@ -458,4 +463,59 @@ describe("manual resends preserve Toptoon pairs and independent fallback", () =>
     await expect(runResendGroupNotification(1, ["2", "02"])).rejects.toThrow(/repetição/);
     expect(state.listing).not.toHaveBeenCalled();
   });
+});
+it("defaults live Toomics tests to a private image without sending to the configured channel", async () => {
+  state.records.monitored_works[0].platform = "toomics";
+  await installListing(["12"]);
+  const send = vi.fn();
+  vi.stubGlobal("fetch", send);
+  const result = await runTestNotification(undefined, 1);
+  expect(result.privatePreview).toBe(true);
+  expect(result.channelId).toBeUndefined();
+  expect(Buffer.isBuffer(result.previewImage)).toBe(true);
+  expect(send.mock.calls.some(([url]) => String(url).includes("discord.com"))).toBe(false);
+  expect(state.db.update).not.toHaveBeenCalled();
+});
+
+it("counts contention separately and does not open a listing", async () => {
+  const { guardedLookup } = await import("./monitor-listing");
+  state.records.monitored_works[0].platform = "toomics";
+  const report = await guardedLookup({platform:"toomics",id:420,lastStatus:""}, () => runMonitor());
+  expect(report).toMatchObject({ worksChecked:0, worksFailed:0, busy:1, status:"partial" });
+  expect(state.listing).not.toHaveBeenCalled();
+});
+
+it("skips a saved pause without counting a successful lookup", async () => {
+  state.records.monitored_works[0].lastStatus = "Check failed: HTTP 403 |retry=" + (Date.now()+50000);
+  expect(await runMonitor()).toMatchObject({ worksChecked:0, paused:1, worksFailed:0 });
+  expect(state.listing).not.toHaveBeenCalled();
+});
+
+it.each(["capture", "close"])("blocks private fallback on a late denial during %s", async stage => {
+  const { forbiddenResponse } = await import("./monitor-listing");
+  const id = stage === "capture" ? 5131 : 5132;
+  Object.assign(state.records.monitored_works[0], { id, platform:"toomics" });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  const refusal = forbiddenResponse(403)!;
+  const cleanup = vi.fn();
+  state.listing.mockImplementationOnce(async (_url, _platform, _retry, _signal, lease) => ({
+    candidates: [{number:"4", captureId:"4", thumbnailUrl:"https://example.invalid/test.png"}],
+    captureGroups: async () => {
+      if (stage === "capture") {
+        lease.observe(refusal);
+        throw new Error("capture interrupted");
+      }
+      return [];
+    },
+    close: async () => {
+      cleanup();
+      if (stage === "close") lease.observe(refusal);
+    },
+  }));
+  await expect(runTestNotification(undefined,id)).rejects.toBe(refusal);
+  expect(cleanup).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
+  await expect(runTestNotification(undefined,id)).rejects.toMatchObject({reason:"paused"});
+  expect(state.listing).toHaveBeenCalledOnce();
 });

@@ -336,11 +336,39 @@ describe("read-only diagnostics", () => {
   });
 
   it("renders comparison details and does not claim these are notification timings", () => {
-    const text = formatMonitorDiagnostic({ roundId: "test", durationMs: 1300, status: "completed", worksSkipped: 0,
+    const text = formatMonitorDiagnostic({ roundId: "00000000-0000-4000-8000-000000000001", durationMs: 1300, status: "completed", worksSkipped: 0,
       results: [{ workId: 1, number: 1, title: "Obra", status: "failed", durationMs: 1200, lookupMs: 1000, captureMs: 150, cleanupMs: 50, chaptersFound: 4, imageCaptured: false, issue: { stage: "capture", reason: "tempo esgotado" } }] });
     expect(text).toContain("1.20 s");
     expect(text).toContain("Sem envio");
     expect(text).toContain("captura do formato usado pelo monitor");
     expect(text).toContain("Etapa: captura Â· motivo: tempo esgotado");
   });
+});
+it("skips a paused Toomics work without opening the browser", async () => {
+  state.works = [{ ...state.works[0], platform: "toomics",
+    ...{lastStatus: "Check failed: HTTP 403 |retry=" + (Date.now()+7200000)} }];
+  const report = await runMonitorDiagnostic();
+  expect(state.open).not.toHaveBeenCalled();
+  expect(report.results[0].issue?.reason).toContain("pausa");
+});
+
+it("keeps the observed HTTP status when capture is cancelled and suppresses the preview", async () => {
+  const { forbiddenResponse } = await import("./monitor-listing");
+  state.works = [{...state.works[0], id: 5050, platform: "toomics"}];
+  const abort = new AbortController();
+  vi.spyOn(AbortSignal,"timeout").mockReturnValue(abort.signal);
+  state.open.mockImplementationOnce(async (_url, _platform, _retry, _signal, lease) => ({
+    candidates: [{captureId:"card"}],
+    captureGroups: async () => {
+      lease.observe(forbiddenResponse(403));
+      abort.abort();
+      throw new Error("cancelled");
+    },
+    close: state.close,
+  }));
+  const result = await runMonitorDiagnostic(5050);
+  expect(result.results[0]).toMatchObject({status:"failed",issue:{reason:expect.stringContaining("403")}});
+  expect(result.previewImage).toBeUndefined();
+  expect(state.close).toHaveBeenCalledOnce();
+  expect(state.info).toHaveBeenCalledWith(expect.objectContaining({cancelled:true,status:403}),expect.any(String));
 });

@@ -1,5 +1,6 @@
+import { AuthenticationStopped } from "./toomics-auth";
 import { failureKind, httpEvidence, traceAccess, traceLookup } from "./monitor-access-trace";
-import { failedCheck, fetchPageHtml, ListingHttpError, pendingLinkStatus, waitingForRetry } from "./monitor-listing";
+import { type LookupLease, acquireLookup, guardedLookup, ListingPausedError, failedCheck, fetchPageHtml, ListingHttpError, pendingLinkStatus, waitingForRetry } from "./monitor-listing";
 import { and, eq, or } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import type { Client } from "discord.js";
@@ -216,6 +217,15 @@ type ListingSession = {
   captureSession?: BrowserListingSession;
 };
 
+// End browser activity before thumbnail fallbacks or delivery. A final
+// navigation denial observed during close must stop both paths.
+async function finishToomicsCapture(listing: ListingSession, lease?: LookupLease) {
+  if (!lease) return;
+  await listing.captureSession?.close();
+  listing.captureSession = undefined;
+  lease.check();
+}
+
 export type MonitorProgressReporter = (message: string) => Promise<void> | void;
 
 async function reportProgress(
@@ -229,14 +239,16 @@ async function reportProgress(
   }
 }
 
-function fetchListing(work: typeof monitoredWorksTable.$inferSelect, progress?: MonitorProgressReporter) {
+function fetchListing(work: typeof monitoredWorksTable.$inferSelect, progress?: MonitorProgressReporter, lease?: LookupLease) {
+  lease?.check();
   return traceLookup(work, fields => logger.info(fields, "Diagnóstico do monitor"),
-    () => fetchListingWithTrace(work, progress));
+    () => fetchListingWithTrace(work, progress, lease));
 }
 
 async function fetchListingWithTrace(
   work: typeof monitoredWorksTable.$inferSelect,
   progress?: MonitorProgressReporter,
+  lease?: LookupLease,
 ): Promise<ListingSession> {
   const platform = work.platform as MonitorPlatform;
   assertMonitorPlatformEnabled(platform);
@@ -249,7 +261,9 @@ async function fetchListingWithTrace(
   let browserFinalUrl: string | undefined;
   try {
     await reportProgress(progress, "Abrindo a página com o navegador e procurando os cards de capítulos.");
-    const browserListing = await openBrowserListing(work.listingUrl, platform);
+    const browserListing = lease
+      ? await openBrowserListing(work.listingUrl, platform, true, undefined, lease)
+      : await openBrowserListing(work.listingUrl, platform);
     browserFinalUrl = browserListing.diagnostics?.finalUrl;
     if (browserListing.candidates.length) {
       const browserCandidates = browserListing.candidates as BrowserChapter[];
@@ -290,6 +304,7 @@ async function fetchListingWithTrace(
     );
     await reportProgress(progress, "Tentando o parser da plataforma.");
   } catch (error) {
+    if (platform === "toomics" && (error instanceof ListingHttpError || error instanceof AuthenticationStopped)) throw error;
     logger.warn(
       platform === "toomics" ? { failure: failureKind(error), workId: work.id, platform }
         : { err: error, workId: work.id, platform },
@@ -303,6 +318,7 @@ async function fetchListingWithTrace(
 
   // Both parsers interpret the same document. A failed download cannot be parsed.
   try {
+    lease?.check();
     context.html = await fetchPageHtml(context.listingUrl, platform, response =>
       traceAccess("html_fetch", {
         ...httpEvidence(response.status, response.headers.get("cf-mitigated") === "challenge", response.headers.has("cf-ray")),
@@ -582,9 +598,10 @@ export async function postStrip(
   pairTest = false,
   progress?: MonitorProgressReporter,
   editMessageId?: string,
+  preview?: (image: Buffer | undefined) => void,
 ): Promise<MonitorImageMode> {
   const token = process.env.DISCORD_BOT_TOKEN;
-  if (!token) throw new Error("DISCORD_BOT_TOKEN is not configured");
+  if (!token && !preview) throw new Error("DISCORD_BOT_TOKEN is not configured");
   // Both paths must use the same release banner. Browser captures contain only
   // the real platform cards, while the Sharp path already renders its banner.
   // Never send a raw browser capture: that was the source of inconsistent
@@ -667,6 +684,10 @@ export async function postStrip(
       : png
         ? "sharp+banner"
         : "none";
+  if (preview) {
+    preview(png ?? undefined);
+    return imageMode;
+  }
   const form = new FormData();
   const chapterSummary = chapters.length === 1
     ? `1 capítulo novo · capítulo ${chapters[0].number}`
@@ -770,96 +791,102 @@ export async function runResendNotification(
     throw new Error("Informe um número de capítulo válido.");
   }
 
-  let listing: ListingSession | undefined;
-  try {
-    await reportProgress(progress, `Procurando o capítulo ${requestedChapter} de ${work.title}.`);
-    listing = await fetchListing(work, progress);
+  const channelId = config.discordChannelId;
+  return guardedLookup(work, async lease => {
+    let listing: ListingSession | undefined;
+    try {
+      await reportProgress(progress, `Procurando o capítulo ${requestedChapter} de ${work.title}.`);
+      listing = await fetchListing(work, progress, lease);
 
-    let chapter = listing.candidates.find(
-      (candidate) => chapterNumberIdentity(candidate.number) === wanted,
-    );
-
-    if (!chapter) {
-      const storedChapters = await db
-        .select({
-          chapterNumber: detectedChaptersTable.chapterNumber,
-          thumbnailUrl: detectedChaptersTable.thumbnailUrl,
-          chapterKey: detectedChaptersTable.chapterKey,
-        })
-        .from(detectedChaptersTable)
-        .where(eq(detectedChaptersTable.workId, work.id));
-      const stored = storedChapters.find(
-        (candidate) => chapterNumberIdentity(candidate.chapterNumber) === wanted,
+      let chapter = listing.candidates.find(
+        (candidate) => chapterNumberIdentity(candidate.number) === wanted,
       );
-      if (stored) {
-        chapter = {
-          number: stored.chapterNumber,
-          thumbnailUrl: stored.thumbnailUrl,
-          key: stored.chapterKey,
-          parser: "histórico salvo",
-        };
-        await reportProgress(
-          progress,
-          "O capítulo não está na lista atual; usando a imagem salva no histórico do monitor.",
-        );
-      }
-    }
 
-    if (!chapter) {
-      throw new Error(
-        `Não encontrei o capítulo ${requestedChapter} na lista atual nem no histórico salvo de **${work.title}**.`,
-      );
-    }
-
-    const useToptoonPairs = work.platform === "toptoon";
-    if (useToptoonPairs) {
-      await reportProgress(progress, "Toptoon: tentando as miniaturas 2 e 3; se falharem, usando a principal do mesmo capítulo ou texto.");
-    }
-    await translateChapterSubtitles([chapter]);
-    let capturedImage: Buffer | undefined;
-    if (listing.captureSession && chapter.captureId) {
-      await reportProgress(progress, "Tentando capturar novamente o card renderizado.");
-      try {
-        const groups = await listing.captureSession.captureGroups(
-          [chapter.captureId], captureSubtitles([chapter], work.platform as MonitorPlatform), useToptoonPairs,
+      if (!chapter) {
+        const storedChapters = await db
+          .select({
+            chapterNumber: detectedChaptersTable.chapterNumber,
+            thumbnailUrl: detectedChaptersTable.thumbnailUrl,
+            chapterKey: detectedChaptersTable.chapterKey,
+          })
+          .from(detectedChaptersTable)
+          .where(eq(detectedChaptersTable.workId, work.id));
+        const stored = storedChapters.find(
+          (candidate) => chapterNumberIdentity(candidate.chapterNumber) === wanted,
         );
-        const group = groups.find((candidate) =>
-          candidate.chapterNumbers.some((number) => chapterNumberIdentity(number) === wanted),
-        );
-        if (group?.image && await isUsableBrowserCapture(group.image)) {
-          capturedImage = group.image;
+        if (stored) {
+          chapter = {
+            number: stored.chapterNumber,
+            thumbnailUrl: stored.thumbnailUrl,
+            key: stored.chapterKey,
+            parser: "histórico salvo",
+          };
+          await reportProgress(
+            progress,
+            "O capítulo não está na lista atual; usando a imagem salva no histórico do monitor.",
+          );
         }
-      } catch (error) {
-        logger.warn(
-          { err: error, workId: work.id, chapter: chapter.number },
-          "Falha ao recapturar capítulo para reenvio; usando thumbnail salva",
+      }
+
+      if (!chapter) {
+        throw new Error(
+          `Não encontrei o capítulo ${requestedChapter} na lista atual nem no histórico salvo de **${work.title}**.`,
         );
       }
+
+      const useToptoonPairs = work.platform === "toptoon";
+      if (useToptoonPairs) {
+        await reportProgress(progress, "Toptoon: tentando as miniaturas 2 e 3; se falharem, usando a principal do mesmo capítulo ou texto.");
+      }
+      await translateChapterSubtitles([chapter]);
+      let capturedImage: Buffer | undefined;
+      if (listing.captureSession && chapter.captureId) {
+        await reportProgress(progress, "Tentando capturar novamente o card renderizado.");
+        try {
+          const groups = await listing.captureSession.captureGroups(
+            [chapter.captureId], captureSubtitles([chapter], work.platform as MonitorPlatform), useToptoonPairs,
+          );
+          const group = groups.find((candidate) =>
+            candidate.chapterNumbers.some((number) => chapterNumberIdentity(number) === wanted),
+          );
+          if (group?.image && await isUsableBrowserCapture(group.image)) {
+            capturedImage = group.image;
+          }
+        } catch (error) {
+          if (error instanceof ListingHttpError) throw error;
+          lease?.check();
+          logger.warn(
+            { err: error, workId: work.id, chapter: chapter.number },
+            "Falha ao recapturar capítulo para reenvio; usando thumbnail salva",
+          );
+        }
+      }
+
+      await reportProgress(progress, "Enviando novamente a notificação.");
+      await finishToomicsCapture(listing, lease);
+      const imageMode = await postStrip(
+        channelId,
+        work.title,
+        [chapter],
+        1,
+        1,
+        false,
+        capturedImage,
+        useToptoonPairs,
+      );
+
+      return {
+        title: work.title,
+        chapter: chapter.number,
+        imageMode,
+        parser: listing.parser,
+      };
+    } finally {
+      await listing?.captureSession?.close().catch((error) => {
+        logger.warn({ err: error, workId: work.id }, "Falha ao fechar captura após reenvio");
+      });
     }
-
-    await reportProgress(progress, "Enviando novamente a notificação.");
-    const imageMode = await postStrip(
-      config.discordChannelId,
-      work.title,
-      [chapter],
-      1,
-      1,
-      false,
-      capturedImage,
-      useToptoonPairs,
-    );
-
-    return {
-      title: work.title,
-      chapter: chapter.number,
-      imageMode,
-      parser: listing.parser,
-    };
-  } finally {
-    await listing?.captureSession?.close().catch((error) => {
-      logger.warn({ err: error, workId: work.id }, "Falha ao fechar captura após reenvio");
-    });
-  }
+  });
 }
 
 export async function runResendGroupNotification(
@@ -888,86 +915,90 @@ export async function runResendGroupNotification(
     .limit(1);
   if (!work) throw new Error("A obra não está ativa; confira /monitor listar.");
 
-  let listing: ListingSession | undefined;
-  try {
-    await reportProgress(progress, `Procurando os capítulos ${requestedChapters.join(", ")} de ${work.title}.`);
-    listing = await fetchListing(work, progress);
-    const stored = await db.select({
-      chapterNumber: detectedChaptersTable.chapterNumber,
-      thumbnailUrl: detectedChaptersTable.thumbnailUrl,
-      chapterKey: detectedChaptersTable.chapterKey,
-    }).from(detectedChaptersTable).where(eq(detectedChaptersTable.workId, work.id));
-    const chapters = identities.map((identity, index) => {
-      const live = listing!.candidates.find(candidate => chapterNumberIdentity(candidate.number) === identity);
-      if (live) return live;
-      const saved = stored.find(candidate => chapterNumberIdentity(candidate.chapterNumber) === identity);
-      if (saved) {
-        return {
-          number: saved.chapterNumber,
-          thumbnailUrl: saved.thumbnailUrl,
-          key: saved.chapterKey,
-          parser: "histórico salvo",
-        };
+  const channelId = config.discordChannelId;
+  return guardedLookup(work, async lease => {
+    let listing: ListingSession | undefined;
+    try {
+      await reportProgress(progress, `Procurando os capítulos ${requestedChapters.join(", ")} de ${work.title}.`);
+      listing = await fetchListing(work, progress, lease);
+      const stored = await db.select({
+        chapterNumber: detectedChaptersTable.chapterNumber,
+        thumbnailUrl: detectedChaptersTable.thumbnailUrl,
+        chapterKey: detectedChaptersTable.chapterKey,
+      }).from(detectedChaptersTable).where(eq(detectedChaptersTable.workId, work.id));
+      const chapters = identities.map((identity, index) => {
+        const live = listing!.candidates.find(candidate => chapterNumberIdentity(candidate.number) === identity);
+        if (live) return live;
+        const saved = stored.find(candidate => chapterNumberIdentity(candidate.chapterNumber) === identity);
+        if (saved) {
+          return {
+            number: saved.chapterNumber,
+            thumbnailUrl: saved.thumbnailUrl,
+            key: saved.chapterKey,
+            parser: "histórico salvo",
+          };
+        }
+        throw new Error(`Não encontrei o capítulo ${requestedChapters[index]} na lista nem no histórico salvo de **${work.title}**.`);
+      });
+      await translateChapterSubtitles(chapters);
+      const useToptoonPairs = work.platform === "toptoon";
+      let capturedImage: Buffer | undefined;
+      if (listing.captureSession && chapters.every(chapter => chapter.captureId)) {
+        await reportProgress(progress, "Capturando o grupo pelo monitor para preservar o cartão original da plataforma.");
+        try {
+          const groups = await listing.captureSession.captureGroups(
+            chapters.map(chapter => chapter.captureId!),
+            captureSubtitles(chapters, work.platform as MonitorPlatform),
+            useToptoonPairs,
+          );
+          const selected = new Set(identities);
+          const exactGroup = groups.find(group =>
+            group.chapterNumbers.length === chapters.length &&
+            group.chapterNumbers.every(number => selected.has(chapterNumberIdentity(number))),
+          );
+          if (exactGroup && await isUsableBrowserCapture(exactGroup.image)) capturedImage = exactGroup.image;
+        } catch (error) {
+          if (error instanceof ListingHttpError) throw error;
+          lease?.check();
+          logger.warn({ err: error, workId: work.id }, "Captura do grupo para reenvio falhou; usando o fallback do monitor");
+        }
       }
-      throw new Error(`Não encontrei o capítulo ${requestedChapters[index]} na lista nem no histórico salvo de **${work.title}**.`);
-    });
-    await translateChapterSubtitles(chapters);
-    const useToptoonPairs = work.platform === "toptoon";
-    let capturedImage: Buffer | undefined;
-    if (listing.captureSession && chapters.every(chapter => chapter.captureId)) {
-      await reportProgress(progress, "Capturando o grupo pelo monitor para preservar o cartão original da plataforma.");
-      try {
-        const groups = await listing.captureSession.captureGroups(
-          chapters.map(chapter => chapter.captureId!),
-          captureSubtitles(chapters, work.platform as MonitorPlatform),
-          useToptoonPairs,
-        );
-        const selected = new Set(identities);
-        const exactGroup = groups.find(group =>
-          group.chapterNumbers.length === chapters.length &&
-          group.chapterNumbers.every(number => selected.has(chapterNumberIdentity(number))),
-        );
-        if (exactGroup && await isUsableBrowserCapture(exactGroup.image)) capturedImage = exactGroup.image;
-      } catch (error) {
-        logger.warn({ err: error, workId: work.id }, "Captura do grupo para reenvio falhou; usando o fallback do monitor");
-      }
+      await finishToomicsCapture(listing, lease);
+      const imageMode = await postStrip(
+        channelId,
+        work.title,
+        chapters,
+        1,
+        1,
+        false,
+        capturedImage,
+        useToptoonPairs,
+        progress,
+        editMessageId,
+      );
+      return {
+        title: work.title,
+        chapters: chapters.map(chapter => chapter.number),
+        imageMode,
+        parser: listing.parser,
+        edited: Boolean(editMessageId),
+      };
+    } finally {
+      await listing?.captureSession?.close().catch(error => {
+        logger.warn({ err: error, workId }, "Falha ao fechar captura após reenvio agrupado");
+      });
     }
-    const imageMode = await postStrip(
-      config.discordChannelId,
-      work.title,
-      chapters,
-      1,
-      1,
-      false,
-      capturedImage,
-      useToptoonPairs,
-      progress,
-      editMessageId,
-    );
-    return {
-      title: work.title,
-      chapters: chapters.map(chapter => chapter.number),
-      imageMode,
-      parser: listing.parser,
-      edited: Boolean(editMessageId),
-    };
-  } finally {
-    await listing?.captureSession?.close().catch(error => {
-      logger.warn({ err: error, workId }, "Falha ao fechar captura após reenvio agrupado");
-    });
-  }
+  });
 }
 
 export async function runTestNotification(
   progress?: MonitorProgressReporter,
   workId?: number,
   topToonPairTest = false,
+  privateMode = false,
 ) {
   await reportProgress(progress, "Iniciando o teste da notificação.");
   const [config] = await db.select().from(monitorConfigTable).limit(1);
-  if (!config?.discordChannelId) {
-    throw new Error("Nenhum canal do Discord foi configurado para o monitor.");
-  }
 
   const works = await db
     .select()
@@ -989,76 +1020,90 @@ export async function runTestNotification(
   if (topToonPairTest && work.platform !== "toptoon") {
     throw new Error("O teste das imagens 2 e 3 está disponível somente para obras do Toptoon.");
   }
-  await reportProgress(progress, `Obra escolhida: ${work.title}.`);
-  const listing = await fetchListing(work, progress);
-  try {
-    const { parser, candidates } = listing;
-    if (!candidates.length) {
-      throw new Error(`Não encontrei capítulos para o título "${work.title}".`);
-    }
-
-    const newest = [...candidates].sort((a, b) => Number(b.number) - Number(a.number));
-    const eligible = topToonPairTest
-      ? newest.filter(chapter => chapter.extraThumbnailUrls)
-      : candidates;
-    const chapter = topToonPairTest ? (eligible[0] ?? newest[0])! : eligible[Math.floor(Math.random() * eligible.length)]!;
-    if (topToonPairTest) await reportProgress(progress, "Tentando imagens 2 e 3, com a principal como reserva — o mesmo formato usado no monitor automático do Toptoon.");
-    await translateChapterSubtitles([chapter]);
-    await reportProgress(progress, `Capítulo escolhido: ${chapter.number}. Parser final: ${parser}.`);
-    let capturedImage: Buffer | undefined;
-    if (listing.captureSession && chapter.captureId && (!topToonPairTest || chapter.extraThumbnailUrls)) {
-      await reportProgress(progress, "Tentando capturar o card real renderizado pelo site.");
-      try {
-        const [group] = await listing.captureSession.captureGroups(
-          [chapter.captureId], captureSubtitles([chapter], work.platform as MonitorPlatform), topToonPairTest,
-        );
-        if (await isUsableBrowserCapture(group?.image)) {
-          capturedImage = group?.image;
-          await reportProgress(progress, "Captura direta do card concluída.");
-        } else {
-          logger.warn(
-            { title: work.title, chapter: chapter.number },
-            "Captura Playwright descartada por dimensões incompatíveis com um card",
-          );
-          await reportProgress(progress, "A captura direta ficou inválida; usando fallback SVG/Sharp.");
-        }
-      } catch (error) {
-        logger.warn(
-          { err: error, title: work.title, chapter: chapter.number },
-          "Captura Playwright falhou no teste; usando fallback legado",
-        );
-        await reportProgress(progress, "A captura direta falhou; usando fallback SVG/Sharp.");
-      }
-    } else {
-      await reportProgress(progress, "A captura direta não está disponível; tentando montagem SVG/Sharp e as reservas.");
-    }
-    await reportProgress(progress, "Montando e enviando a imagem para o canal do monitor.");
-    const imageMode = await postStrip(
-      config.discordChannelId,
-      work.title,
-      [chapter],
-      1,
-      1,
-      true,
-      capturedImage,
-      topToonPairTest,
-      progress,
-    );
-    await reportProgress(progress, `Mensagem enviada ao Discord (${imageMode}).`);
-    const imageSelection: TestImageSelection = imageMode === "none" ? "text"
-      : topToonPairTest && imageMode !== "primary+banner" ? "extras" : "primary";
-
-    return {
-      title: work.title,
-      chapter: chapter.number,
-      parser,
-      captureMode: imageMode,
-      imageSelection,
-      channelId: config.discordChannelId,
-    };
-  } finally {
-    await listing.captureSession?.close();
+  const privatePreview = privateMode || work.platform === "toomics";
+  const channelId = privatePreview ? "" : config?.discordChannelId;
+  if (channelId == null || (!privatePreview && !channelId)) {
+    throw new Error("Nenhum canal do Discord foi configurado para o monitor.");
   }
+  return guardedLookup(work, async lease => {
+    await reportProgress(progress, `Obra escolhida: ${work.title}.`);
+    const listing = await fetchListing(work, progress, lease);
+    try {
+      const { parser, candidates } = listing;
+      if (!candidates.length) {
+        throw new Error(`Não encontrei capítulos para o título "${work.title}".`);
+      }
+
+      const newest = [...candidates].sort((a, b) => Number(b.number) - Number(a.number));
+      const eligible = topToonPairTest
+        ? newest.filter(chapter => chapter.extraThumbnailUrls)
+        : candidates;
+      const chapter = topToonPairTest ? (eligible[0] ?? newest[0])! : eligible[Math.floor(Math.random() * eligible.length)]!;
+      if (topToonPairTest) await reportProgress(progress, "Tentando imagens 2 e 3, com a principal como reserva — o mesmo formato usado no monitor automático do Toptoon.");
+      await translateChapterSubtitles([chapter]);
+      await reportProgress(progress, `Capítulo escolhido: ${chapter.number}. Parser final: ${parser}.`);
+      let capturedImage: Buffer | undefined;
+      if (listing.captureSession && chapter.captureId && (!topToonPairTest || chapter.extraThumbnailUrls)) {
+        await reportProgress(progress, "Tentando capturar o card real renderizado pelo site.");
+        try {
+          const [group] = await listing.captureSession.captureGroups(
+            [chapter.captureId], captureSubtitles([chapter], work.platform as MonitorPlatform), topToonPairTest,
+          );
+          if (await isUsableBrowserCapture(group?.image)) {
+            capturedImage = group?.image;
+            await reportProgress(progress, "Captura direta do card concluída.");
+          } else {
+            logger.warn(
+              { title: work.title, chapter: chapter.number },
+              "Captura Playwright descartada por dimensões incompatíveis com um card",
+            );
+            await reportProgress(progress, "A captura direta ficou inválida; usando fallback SVG/Sharp.");
+          }
+        } catch (error) {
+          if (error instanceof ListingHttpError) throw error;
+          lease?.check();
+          logger.warn(
+            { err: error, title: work.title, chapter: chapter.number },
+            "Captura Playwright falhou no teste; usando fallback legado",
+          );
+          await reportProgress(progress, "A captura direta falhou; usando fallback SVG/Sharp.");
+        }
+      } else {
+        await reportProgress(progress, "A captura direta não está disponível; tentando montagem SVG/Sharp e as reservas.");
+      }
+      let previewImage: Buffer | undefined;
+      await reportProgress(progress, privatePreview ? "Montando a prévia privada." : "Montando e enviando a imagem para o canal do monitor.");
+      await finishToomicsCapture(listing, lease);
+      const imageMode = await postStrip(
+        channelId,
+        work.title,
+        [chapter],
+        1,
+        1,
+        true,
+        capturedImage,
+        topToonPairTest,
+        progress,
+        undefined,
+        privatePreview ? image => { previewImage = image; } : undefined,
+      );
+      await reportProgress(progress, privatePreview ? "Prévia privada pronta." : `Mensagem enviada ao Discord (${imageMode}).`);
+      const imageSelection: TestImageSelection = imageMode === "none" ? "text"
+        : topToonPairTest && imageMode !== "primary+banner" ? "extras" : "primary";
+
+      return {
+        title: work.title,
+        chapter: chapter.number,
+        parser,
+        captureMode: imageMode,
+        imageSelection,
+        privatePreview, previewImage,
+        channelId: privatePreview ? undefined : channelId,
+      };
+    } finally {
+      await listing.captureSession?.close();
+    }
+  });
 }
 
 export async function runMonitor(client?: Client) {
@@ -1108,28 +1153,34 @@ async function sendLinkRedirectWarning(
 
 async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
   const [config] = await db.select().from(monitorConfigTable).limit(1);
-  const works = (await db.select().from(monitoredWorksTable).where(eq(monitoredWorksTable.active, true)))
-    .filter(work => isMonitorPlatformEnabled(work.platform as MonitorPlatform));
+  const works = await db.select().from(monitoredWorksTable).where(eq(monitoredWorksTable.active, true));
   let chaptersFound = 0;
   let postsSent = 0;
   for (const work of works) {
-    if (work.platform === "toomics" && work.id === 1 && process.env.TOOMICS_ARTIFACT_MODE === "deliver") continue;
-    if (waitingForRetry(work.lastStatus)) continue;
     const workTiming = timing.startWork(work.id, work.title);
+    if ((work.platform === "toomics" && work.id === 1 && process.env.TOOMICS_ARTIFACT_MODE === "deliver") ||
+        !isMonitorPlatformEnabled(work.platform as MonitorPlatform) || waitingForRetry(work.lastStatus)) {
+      workTiming.skip("paused");
+      workTiming.finish();
+      continue;
+    }
     const linkDeltaPending = hasPendingLinkDelta(work.lastStatus);
     const previousLinkUrl = linkDeltaPending
       ? getPendingLinkDeltaPreviousUrl(work.lastStatus)
       : null;
     let listing: ListingSession | undefined;
     let previousListing: ListingSession | undefined;
+    let lease: Awaited<ReturnType<typeof acquireLookup>>;
     try {
+      lease = await acquireLookup(work);
       await sendLinkRedirectWarning(client, config, work, work.listingUrl);
-      listing = await fetchListing(work);
+      listing = await fetchListing(work, undefined, lease);
+      lease?.check();
       await sendLinkRedirectWarning(client, config, work, work.listingUrl, listing.finalUrl);
       let previousLinkNumbers: Set<string> | undefined;
       if (linkDeltaPending && previousLinkUrl) {
         await sendLinkRedirectWarning(client, config, work, previousLinkUrl);
-        previousListing = await fetchListing({ ...work, listingUrl: previousLinkUrl });
+        previousListing = await fetchListing({ ...work, listingUrl: previousLinkUrl }, undefined, lease);
         await sendLinkRedirectWarning(client, config, work, previousLinkUrl, previousListing.finalUrl);
         if (previousListing.candidates.length === 0) {
           throw new Error("The previous listing returned no usable chapters; link-difference check remains pending");
@@ -1142,6 +1193,7 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
         await previousListing.captureSession?.close();
         previousListing = undefined;
       }
+      lease?.check();
       const { parser, candidates } = listing;
       if (!candidates.length) throw new Error("Listagem sem capítulos, histórico preservado");
       const existing = await db
@@ -1349,12 +1401,15 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
             work.platform === "toptoon",
           );
         } catch (error) {
+          if (error instanceof ListingHttpError) throw error;
+          lease?.check();
           logger.warn(
             { err: error, workId: work.id },
             "Captura agrupada falhou; usando fallback SVG/Sharp",
           );
         }
       }
+      await finishToomicsCapture(listing, lease);
       const validCapturedGroups: CapturedChapterGroup[] = [];
       for (const group of capturedGroups) {
         if (!capturedGroupWithinLimit(work.platform as MonitorPlatform, group.chapterNumbers.length)) {
@@ -1434,6 +1489,7 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
 
       for (let index = 0; index < groups.length; index++) {
         const group = groups[index]!;
+        lease?.check();
         const imageMode = await postStrip(
           config.discordChannelId,
           work.title,
@@ -1499,6 +1555,9 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
         }).where(eq(monitoredWorksTable.id, work.id));
       });
     } catch (error) {
+      error = lease?.denial ?? error;
+      if (error instanceof ListingPausedError) { workTiming.skip(error.reason); continue; }
+      await lease?.fail(error);
       if (error instanceof ListingHttpError) {
         logger.warn({ workId: work.id, title: work.title, status: error.status, retryAt: error.retryAt }, error.message);
       } else {
@@ -1522,10 +1581,12 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
         } catch (error) {
           workTiming.fail(error);
           throw error;
+        } finally {
+          await lease?.release();
+          workTiming.finish();
         }
-        workTiming.finish();
       }
     }
   }
-  return { status: "completed", worksChecked: works.length, chaptersFound, postsSent };
+  return { status: timing.counts.worksChecked === works.length ? "completed" : "partial", ...timing.counts, chaptersFound, postsSent };
 }

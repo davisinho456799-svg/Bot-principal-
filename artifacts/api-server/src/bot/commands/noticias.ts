@@ -1,3 +1,4 @@
+import { logger as protectedLog } from "../../lib/logger";
 import {
   ChatInputCommandInteraction,
   SlashCommandBuilder,
@@ -215,8 +216,8 @@ async function fetchAnime(
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    console.error(`[noticias] AniList HTTP ${res.status}:`, text.slice(0, 300));
+    await res.body?.cancel().catch(() => undefined);
+    protectedLog.error({ status: res.status }, "[noticias] AniList HTTP");
     throw new Error(`AniList HTTP ${res.status}`);
   }
 
@@ -227,7 +228,7 @@ async function fetchAnime(
 
   if (json.errors?.length) {
     const err = json.errors[0];
-    console.error("[noticias] AniList GraphQL error:", JSON.stringify(err));
+    protectedLog.error({ status: err.status }, "[noticias] AniList GraphQL error");
     throw new Error(err.message);
   }
 
@@ -490,7 +491,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
           components: [buildNavRow(page)],
         });
       } catch (err) {
-        console.error("[noticias] Erro ao buscar:", err);
+        protectedLog.error({ err }, "[noticias] Erro ao buscar:");
         await interaction.editReply({
           content: "❌ Erro ao buscar. Tente novamente!\n\n📡 **Notícias de Animes**\nSelecione os gêneros e o tipo de filtro (opcional) e clique em **Buscar**:",
           embeds: [],
@@ -583,7 +584,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
         console.warn("[noticias] Interação expirou (10062) — ignorado");
         return;
       }
-      console.error("[noticias] Erro inesperado no handler:", err);
+      protectedLog.error({ err }, "[noticias] Erro inesperado no handler:");
       try {
         if (!btn.replied && !btn.deferred) {
           await btn.reply({ content: "❌ Ocorreu um erro inesperado. Tente novamente.", ephemeral: true });

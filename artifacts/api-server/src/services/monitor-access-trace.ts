@@ -63,6 +63,10 @@ export async function countSessionCookies(context: BrowserContext, url: string, 
   if (!traces.getStore()) return;
   try {
     const cookies = await context.cookies(url);
-    traceAccess(stage, { applicableCookies: cookies.length, sessionCookies: cookies.filter(c => c.expires === -1).length });
+    traceAccess(stage, { applicableCookies: cookies.length,
+      secureCookies: cookies.filter(c => c.secure).length,
+      httpOnlyCookies: cookies.filter(c => c.httpOnly).length,
+      persistentCookies: cookies.filter(c => c.expires > 0).length,
+      sessionCookies: cookies.filter(c => c.expires === -1).length });
   } catch { traceAccess(stage, { applicableCookies: null }); }
 }

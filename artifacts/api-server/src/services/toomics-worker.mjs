@@ -1,14 +1,16 @@
+import {guardedLookup,ListingHttpError} from './monitor-listing.ts'
 import {createPublicKey} from 'node:crypto'
 import {consumer,imageURL} from './toomics-artifact.mjs'
 import {deliveries} from './toomics-deliveries.mjs'
 import {loadMonitorDependency} from '../lib/monitor-dependencies.ts'
 
-export async function thumbnail(url,request){
+export async function thumbnail(url,request,lease){
   if(!imageURL(url))throw Error('invalid image')
   const res=await request(url,{redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(12000)})
   const type=res.headers.get('content-type')?.split(';')[0]
   if(res.status!==200||!['image/jpeg','image/png','image/webp','image/avif'].includes(type)
       ||Number(res.headers.get('content-length'))>3000000){
+    if([401,403,429].includes(res.status))lease?.observe(new ListingHttpError("toomics",res))
     await res.body?.cancel().catch(()=>{})
     throw Object.assign(Error('image unavailable'),{refusal:![502,503,504].includes(res.status)})
   }
@@ -39,9 +41,10 @@ export async function startDelivery(pool,logger,client,env=process.env,request=f
     const file=id=>'toomics-'+id+'.png'
     const receipt=(m,id)=>m.attachments.some(a=>a.name===file(id))?
       {id:m.id,authorId:m.author.id,channelId:m.channelId,batchId:id}:null
-    const {processSigned:inspect,recoverReceipt}=deliveries({pool,channel,bot:client.user.id,
+    let lease
+    const {processSigned,recoverReceipt}=deliveries({pool,channel,bot:client.user.id,
       sharp:renderer??(await loadMonitorDependency('sharp')).default,
-      loadImages:url=>thumbnail(url,request),
+      loadImages:url=>thumbnail(url,request,lease),
       async send({batchId:id,png,title,chapters}){
         const message=await (await dest()).send({content:'**'+title+'** · '+chapters.length+(chapters.length===1?' capítulo novo · capítulo ':' capítulos novos · capítulos ')+chapters.join(', '),
           allowedMentions:{parse:[]},nonce:id.replaceAll('-','').slice(0,24),enforceNonce:true,
@@ -53,7 +56,11 @@ export async function startDelivery(pool,logger,client,env=process.env,request=f
         return messages.map(m=>receipt(m,id))
       }})
     const scan=consumer({request,token:env.GITHUB_ARTIFACT_TOKEN,workflow:462898346,
-      runId:Number(env.TOOMICS_RESULT_RUN),sha,key,inspect})
+      runId:Number(env.TOOMICS_RESULT_RUN),sha,key,
+      inspect:(payload,id)=>guardedLookup({platform:'toomics',id:payload.id,lastStatus:''},async guard=>{
+        lease=guard
+        return processSigned(payload,id)
+      })})
     const status=(await recoverReceipt())??(await scan())
     logger.info({status},'Toomics: entrega de artefato')
     return status

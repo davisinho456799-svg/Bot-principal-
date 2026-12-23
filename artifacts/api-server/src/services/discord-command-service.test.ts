@@ -87,7 +87,7 @@ vi.mock("./monitor-diagnostic.js", () => ({
   formatMonitorDiagnostic: () => "Comparação dos tempos, sem notificações",
 }));
 
-import { ListingHttpError } from "./monitor-listing";
+import { ListingHttpError, ListingPausedError } from "./monitor-listing";
 import { executeManhwaCommand, monitorCommandDefinition } from "./discord-command-service.js";
 
 function interaction(
@@ -113,6 +113,9 @@ function interaction(
   };
   const fake = {
     id: "interaction-1",
+    guildId: "simulated",
+    memberPermissions: { has: () => true },
+    appPermissions: { has: () => true },
     user: { id: "owner" },
     deferred: true,
     deferReply: vi.fn(async () => {}),
@@ -430,8 +433,9 @@ describe("safe monitor commands", () => {
     expect(state.rows.find((row) => row.id === 10)!.listingUrl).toContain("google.com");
   });
 
-  it.each(["historico", "403"])("offers a private historical preview for %s", async mode => {
+  it.each(["historico", "403", "pausa"])("offers a private historical preview for %s", async mode => {
     const { fake, command } = interaction("teste", 2, false, { origem: mode });
+    if (mode === "pausa") state.notification.mockRejectedValueOnce(new ListingPausedError());
     if (mode === "403") state.notification.mockRejectedValueOnce(new ListingHttpError("toomics", new Response(null, { status: 403 })));
     const file = { name: "chapter-release-123-1.png", url: "https://cdn.discordapp.com/test.png" };
     const original = { author: { id: "bot" }, content: "**C** · 1 capítulo novo · capítulo 122",
@@ -439,7 +443,7 @@ describe("safe monitor commands", () => {
     const channel = { isTextBased: () => true, permissionsFor: () => ({ has: () => true }),
       messages: { fetch: async () => [{ ...original, webhookId: "other", url: "wrong" }, original] } };
     Object.assign(fake, { client: { user: { id: "bot" } }, guild: {
-      channels: { fetch: async () => channel }, members: { fetch: async () => ({}) },
+      channels: { fetch: async () => channel }, members: { me: {}, fetch: async () => ({}) },
     } });
     await executeManhwaCommand(command);
     const response = fake.editReply.mock.calls.at(-1)?.[0];
@@ -447,14 +451,54 @@ describe("safe monitor commands", () => {
     expect(response.content).not.toContain("8382");
     expect(response.content).toContain(original.url);
     expect(response.embeds[0].image.url).toBe(file.url);
-    expect(state.notification).toHaveBeenCalledTimes(mode === "403" ? 1 : 0);
+    expect(state.notification).toHaveBeenCalledTimes(mode === "historico" ? 0 : 1);
     expect(state.updates).not.toHaveBeenCalled();
   });
 
   it("retains integer option names for compatibility but requires positive numbers", () => {
     for (const name of ["remover", "teste", "renomear", "editar_link", "reenviar"]) {
       const command = monitorCommandDefinition.options!.find((option) => option.name === name);
-      expect(command?.options?.[0]).toMatchObject({ type: 4, min_value: 1 });
+      expect(command && "options" in command ? command.options?.[0] : undefined).toMatchObject({ type: 4, min_value: 1 });
     }
   });
+});
+it("returns private preview attachments only to the deferred ephemeral reply", async () => {
+  const { command, fake } = interaction("teste", 2, false, { origem: "privado" });
+  const image = Buffer.from("mock");
+  state.notification.mockResolvedValueOnce({ title: "C", chapter: "5", parser: "test",
+    captureMode: "browser", privatePreview: true, previewImage: image });
+  await executeManhwaCommand(command);
+  expect(state.notification).toHaveBeenCalledWith(expect.any(Function), 10, false, true);
+  expect(fake.deferReply).toHaveBeenCalledWith({ ephemeral: true });
+  expect(fake.editReply.mock.calls.at(-1)?.[0].files[0].attachment).toBe(image);
+});
+
+it.each(["privado", "historico"])("refuses %s without server permissions before lookup", async origem => {
+  const {fake, command} = interaction("teste", 2, false, {origem});
+  fake.memberPermissions.has = () => false;
+  await executeManhwaCommand(command);
+  expect(state.notification).not.toHaveBeenCalled();
+  expect(fake.editReply.mock.calls.at(-1)?.[0].content).toContain("gerenciar");
+});
+
+it("denies history before revealing stored numbers if the bot cannot read the channel", async () => {
+  const {fake, command} = interaction("teste", 2, false, {origem:"historico"});
+  const bot = {}, fetch = vi.fn();
+  Object.assign(fake, {guild: {members: { me: bot, fetch: async () => ({}) },
+    channels: {fetch: async () => ({isTextBased: () => true, messages:{fetch},
+      permissionsFor: (member: unknown) => ({has: () => member !== bot})})}}});
+  await executeManhwaCommand(command);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(fake.editReply.mock.calls.at(-1)?.[0].content).toContain("ler o histórico");
+  expect(state.notification).not.toHaveBeenCalled();
+});
+
+it("never retries a failed private upload in the normal channel", async () => {
+  const {fake, command} = interaction("teste", 2, false, {origem:"privado"});
+  state.notification.mockResolvedValueOnce({privatePreview:true,previewImage:Buffer.from("test")});
+  fake.editReply.mockRejectedValueOnce(new Error("token=FAKE_UPLOAD"));
+  await executeManhwaCommand(command);
+  expect(state.notification).toHaveBeenCalledTimes(1);
+  expect(state.notification).toHaveBeenCalledWith(expect.any(Function),10,false,true);
+  expect(fake.editReply.mock.calls.at(-1)?.[0].content).not.toContain("FAKE_UPLOAD");
 });

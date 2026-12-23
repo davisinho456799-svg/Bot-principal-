@@ -291,3 +291,15 @@ describe("monitor release image", () => {
     expect(Array.from(data.subarray(0, info.channels))).toEqual([43, 45, 49]);
   });
 });
+
+it("renders a private preview without a Discord message or token", async () => {
+  vi.stubEnv("DISCORD_BOT_TOKEN", "");
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const image = await sharp({create: {width: 800,height: 300,channels: 3,background: "#213547"}}).png().toBuffer();
+  const preview = vi.fn();
+  await postStrip("no-channel", "Private", [{ number:"1", key:"mock", parser:"test", thumbnailUrl:"" }], 1, 1, true, image,
+    false, undefined, undefined, preview);
+  expect(request).not.toHaveBeenCalled();
+  expect(Buffer.isBuffer(preview.mock.calls[0][0])).toBe(true);
+});

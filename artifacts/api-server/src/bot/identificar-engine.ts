@@ -1,3 +1,4 @@
+import { logger as protectedLog } from "../lib/logger";
 /**
  * Motor de identificação de imagens com fallback inteligente.
  *
@@ -149,7 +150,7 @@ async function tryTraceMoe(
       ocrText: null,
     };
   } catch (err) {
-    console.error("[Engine] Trace.moe (alta) falhou:", err);
+    protectedLog.error({ err }, "[Engine] Trace.moe (alta) falhou:");
     return null;
   }
 }
@@ -242,7 +243,7 @@ async function trySauceNAO(
       ocrText: null,
     };
   } catch (err) {
-    console.error("[Engine] SauceNAO falhou:", err);
+    protectedLog.error({ err }, "[Engine] SauceNAO falhou:");
     return null;
   }
 }
@@ -330,7 +331,7 @@ async function tryIQDB(
       ocrText: null,
     };
   } catch (err) {
-    console.error("[Engine] IQDB falhou:", err);
+    protectedLog.error({ err }, "[Engine] IQDB falhou:");
     return null;
   }
 }

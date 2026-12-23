@@ -1,3 +1,4 @@
+import { safeText, sanitize } from "../lib/sanitize";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { db, errorLogsTable } from "@workspace/db";
 import { logger } from "../lib/logger.js";
@@ -38,8 +39,10 @@ function asHttpStatus(value: unknown): number | null {
  * Obtém o status HTTP de erros do fetch, Discord e clientes de API.
  * Também reconhece mensagens antigas como "API error: 504".
  */
-export function extractHttpStatus(error: unknown): number | null {
+export function extractHttpStatus(error: unknown, seen = new WeakSet<object>()): number | null {
   if (error && typeof error === "object") {
+    if (seen.has(error)) return null;
+    seen.add(error);
     const value = error as ErrorWithHttpStatus;
     const directStatus =
       asHttpStatus(value.status) ??
@@ -49,7 +52,7 @@ export function extractHttpStatus(error: unknown): number | null {
     if (directStatus !== null) return directStatus;
 
     if (value.cause !== undefined) {
-      const causeStatus = extractHttpStatus(value.cause);
+      const causeStatus = extractHttpStatus(value.cause, seen);
       if (causeStatus !== null) return causeStatus;
     }
   }
@@ -65,47 +68,15 @@ export function extractHttpStatus(error: unknown): number | null {
 }
 
 function describeError(error: unknown): { message: string; stack: string | null } {
-  if (error instanceof Error) {
-    return { message: error.message || error.name, stack: error.stack ?? null };
-  }
-
-  if (typeof error === "string") {
-    return { message: error, stack: null };
-  }
-
   try {
-    return { message: JSON.stringify(error), stack: null };
-  } catch {
-    return { message: "Erro não serializável", stack: null };
-  }
-}
-
-function redactSensitive(value: string): string {
-  return value
-    .replace(/\u0000/g, "\\u0000")
-    .replace(
-      /((?:token|secret|password|passwd|authorization|api[-_]?key|client[-_]?secret)\s*[:=]\s*)([^\s,;"']+)/gi,
-      "$1[REDACTED]",
-    )
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
-    .replace(
-      /([?&](?:token|secret|key|password|api_key|apikey)=)[^&\s]+/gi,
-      "$1[REDACTED]",
-    );
-}
-
-function redactContext(context: Record<string, unknown> | null): Record<string, unknown> {
-  if (!context) return {};
-
-  return Object.fromEntries(
-    Object.entries(context).map(([key, value]) => {
-      const sensitiveKey =
-        /token|secret|password|passwd|authorization|api[-_]?key|client[-_]?secret/i.test(key);
-      if (sensitiveKey) return [key, "[REDACTED]"];
-      if (typeof value === "string") return [key, redactSensitive(value).slice(0, 8000)];
-      return [key, value];
-    }),
-  );
+    const clean = sanitize(error);
+    if (error instanceof Error && clean && typeof clean === "object") {
+      const fields = clean as Record<string, unknown>;
+      return { message: typeof fields.message === "string" ? fields.message : "Erro",
+        stack: typeof fields.stack === "string" ? fields.stack : null };
+    }
+    return { message: typeof clean === "string" ? clean : JSON.stringify(clean) ?? "Erro", stack: null };
+  } catch { return { message: "Erro não serializável", stack: null }; }
 }
 
 /**
@@ -114,7 +85,8 @@ function redactContext(context: Record<string, unknown> | null): Record<string, 
  */
 export async function recordBotError(input: BotErrorInput): Promise<number | null> {
   const { message, stack } = describeError(input.error);
-  const httpStatus = extractHttpStatus(input.error);
+  let httpStatus: number | null = null;
+  try { httpStatus = extractHttpStatus(input.error); } catch { /* unsafe getter */ }
 
   try {
     const [created] = await db
@@ -122,14 +94,14 @@ export async function recordBotError(input: BotErrorInput): Promise<number | nul
       .values({
         discordGuildId: input.discordGuildId ?? null,
         discordUserId: input.discordUserId ?? null,
-        command: input.command ?? null,
-        source: input.source,
-        errorCode: input.errorCode,
-        message: redactSensitive(message).slice(0, 4000),
+        command: input.command ? safeText(input.command) : null,
+        source: safeText(input.source),
+        errorCode: safeText(input.errorCode),
+        message: safeText(message).slice(0, 4000),
         httpStatus,
         context: {
-          ...redactContext(input.context ?? null),
-          stack: stack ? redactSensitive(stack).slice(0, 8000) : null,
+          ...(sanitize(input.context ?? {}) as Record<string, unknown>),
+          stack: stack ? safeText(stack).slice(0, 8000) : null,
         },
       })
       .returning({ id: errorLogsTable.id });
@@ -167,5 +139,5 @@ export async function recordBotError(input: BotErrorInput): Promise<number | nul
 
 export function errorContext(error: unknown): Record<string, unknown> {
   const { stack } = describeError(error);
-  return stack ? { stack: stack.slice(0, 8000) } : {};
+  return stack ? { stack: safeText(stack).slice(0, 8000) } : {};
 }

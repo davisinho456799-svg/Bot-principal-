@@ -1,5 +1,7 @@
+import { safeText } from "../lib/sanitize";
+import { AuthenticationStopped } from "./toomics-auth";
 import { historyMatch, historyNumbers } from "./monitor-chapter-guard";
-import { ListingHttpError } from "./monitor-listing";
+import { ListingHttpError, ListingPausedError } from "./monitor-listing";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -195,8 +197,8 @@ export const monitorCommandDefinition = new SlashCommandBuilder()
             .setRequired(false),
         )
         .addStringOption(option => option.setName("origem")
-          .setDescription("Histórico privado de uma obra, sem consultar o site")
-          .addChoices({ name: "Histórico do Discord", value: "historico" }))
+          .setDescription("Prévia privada ao vivo ou histórico salvo sem consulta ao site")
+          .addChoices({ name: "Histórico do Discord", value: "historico" }, { name: "Prévia privada", value: "privado" }))
         .addBooleanOption((option) =>
           option.setName("duas_imagens")
             .setDescription("Teste Toptoon com imagens 2 e 3 e principal como reserva")
@@ -274,6 +276,7 @@ function normalizeUrl(link: string) {
 }
 
 async function replyError(interaction: ChatInputCommandInteraction, message: string) {
+  message = safeText(message);
   if (interaction.replied || interaction.deferred) {
     await interaction.editReply({ content: `❌ ${message}`, components: [] });
   } else {
@@ -283,7 +286,7 @@ async function replyError(interaction: ChatInputCommandInteraction, message: str
 
 function formatTestFailure(progress: string[], error: string): string {
   const header = "❌ **Teste não enviado**\n🧭 **Caminho do teste**";
-  const footer = `\n\n❌ ${error.slice(0, 500)}`;
+  const footer = `\n\n❌ ${safeText(error).slice(0, 500)}`;
   const steps = progress.map((step, index) => `${index + 1}. ${step}`);
   let omitted = false;
   while (steps.length && (header + "\n" + steps.join("\n") + footer).length > 1930) {
@@ -301,7 +304,7 @@ async function handleAdd(interaction: ChatInputCommandInteraction) {
   try {
     listingUrl = normalizeUrl(rawLink);
   } catch (error) {
-    await replyError(interaction, error instanceof Error ? error.message : "Link inválido.");
+    await replyError(interaction, error instanceof Error ? safeText(error.message) : "Link inválido.");
     return;
   }
 
@@ -378,7 +381,7 @@ async function handleEditLink(interaction: ChatInputCommandInteraction) {
   try {
     listingUrl = normalizeUrl(interaction.options.getString("link", true).trim());
   } catch (error) {
-    await replyError(interaction, error instanceof Error ? error.message : "Link inválido.");
+    await replyError(interaction, error instanceof Error ? safeText(error.message) : "Link inválido.");
     return;
   }
 
@@ -565,6 +568,18 @@ async function previewHistory(
   work: { id: number; title: string },
   reason: string,
 ) {
+  const [config] = await db.select().from(monitorConfigTable).limit(1);
+  const guild = interaction.guild;
+  const channel = guild && config?.discordChannelId
+    ? await guild.channels.fetch(config.discordChannelId).catch(() => null) : null;
+  const member = await guild?.members.fetch(interaction.user.id).catch(() => null);
+  const permissions = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
+  if (!channel?.isTextBased() || !member || !guild?.members.me ||
+      !channel.permissionsFor(member)?.has(permissions) ||
+      !channel.permissionsFor(guild.members.me)?.has(permissions)) {
+    await replyError(interaction, "O usuário e o bot precisam visualizar o canal e ler o histórico.");
+    return;
+  }
   const rows = await db.select({
     number: detectedChaptersTable.chapterNumber,
     publishedAt: detectedChaptersTable.publishedAt,
@@ -575,14 +590,7 @@ async function previewHistory(
     "Prévia privada. Nenhum lançamento enviado.",
     numbers.length ? `Últimos capítulos registrados como publicados: ${numbers.slice(0, 5).join(", ")}.`
       : "Nenhum capítulo publicado com numeração confiável."];
-  const [config] = await db.select().from(monitorConfigTable).limit(1);
-  const guild = interaction.guild;
-  if (numbers.length && guild && config?.discordChannelId) {
-    const channel = await guild.channels.fetch(config.discordChannelId).catch(() => null);
-    const member = await guild.members.fetch(interaction.user.id).catch(() => null);
-    if (channel?.isTextBased() && member && channel.permissionsFor(member)?.has([
-      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory,
-    ])) {
+  if (numbers.length) {
       const recent = await channel.messages.fetch({ limit: 100, cache: false }).catch(() => null);
       const original = recent?.find(m => m.author.id === interaction.client.user.id &&
         !m.webhookId && historyMatch(m.content, work.title, numbers) &&
@@ -594,9 +602,6 @@ async function previewHistory(
         lines.push(recent ? "Não encontrei a montagem nas últimas 100 mensagens do canal."
           : "Não consegui consultar o histórico do canal.");
       }
-    } else {
-      lines.push("Canal indisponível ou sem permissão para ler o histórico.");
-    }
   }
   await interaction.editReply({
     content: lines.join("\n"), allowedMentions: { parse: [] },
@@ -611,7 +616,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
       await handleMonitorReportCommand(interaction, interaction.options.getSubcommand() === "resumo_configurar");
     } catch (error) {
       await replyError(interaction, error instanceof Error && !("code" in error)
-        ? error.message : "Não foi possível consultar o resumo. Confira o schema e as permissões; nenhum lançamento foi enviado.");
+        ? safeText(error.message) : "Não foi possível consultar o resumo. Confira o schema e as permissões; nenhum lançamento foi enviado.");
     }
     return;
   }
@@ -642,7 +647,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     const chapterNumber = interaction.options.getString("capitulo", true);
     const progress: string[] = [];
     const updateProgress = async (message: string) => {
-      progress.push(message);
+      progress.push(safeText(message));
       await interaction.editReply({
         content: [
           "🔁 **Reenvio do capítulo**",
@@ -665,7 +670,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     } catch (error) {
       await replyError(
         interaction,
-        error instanceof Error ? error.message : "Não foi possível reenviar o capítulo.",
+        error instanceof Error ? safeText(error.message) : "Não foi possível reenviar o capítulo.",
       );
     }
     return;
@@ -681,7 +686,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     try {
       chapters = parseResendGroupChapters(interaction.options.getString("capitulos", true));
     } catch (error) {
-      await replyError(interaction, error instanceof Error ? error.message : "Lista de capítulos inválida.");
+      await replyError(interaction, error instanceof Error ? safeText(error.message) : "Lista de capítulos inválida.");
       return;
     }
     const messageId = interaction.options.getString("mensagem_id")?.trim() || undefined;
@@ -691,7 +696,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     }
     const progress: string[] = [];
     const updateProgress = async (message: string) => {
-      progress.push(message);
+      progress.push(safeText(message));
       await interaction.editReply({
         content: ["🔁 **Reenvio agrupado**", ...progress.map((step, index) => `${index + 1}. ${step}`)].join("\n"),
       });
@@ -708,7 +713,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
         ].join("\n"),
       });
     } catch (error) {
-      await replyError(interaction, error instanceof Error ? error.message : "Não foi possível reenviar o grupo.");
+      await replyError(interaction, error instanceof Error ? safeText(error.message) : "Não foi possível reenviar o grupo.");
     }
     return;
   }
@@ -722,6 +727,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
       content: [
         "✅ Verificação concluída.",
         `Obras verificadas: ${result.worksChecked}`,
+        `Pausadas: ${result.paused} · Ocupadas: ${result.busy} · Ignoradas: ${result.ignored} · Falhas: ${result.worksFailed}`,
         `Capítulos novos encontrados: ${result.chaptersFound}`,
         `Publicações enviadas: ${result.postsSent}`,
       ].join("\n"),
@@ -761,11 +767,22 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     } catch (error) {
       logger.warn({ errorName: error instanceof Error ? error.name : "Error" }, "Diagnóstico do monitor indisponível");
       await replyError(interaction, error instanceof MonitorUnavailableError
-        ? error.message : "Não foi possível executar o diagnóstico. Nenhuma notificação foi enviada.");
+        ? safeText(error.message) : "Não foi possível executar o diagnóstico. Nenhuma notificação foi enviada.");
     }
     return;
   }
   if (subcommand === "teste") {
+    if (!interaction.guildId || !interaction.memberPermissions?.has([
+      PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ViewChannel,
+    ]) || !interaction.appPermissions?.has(PermissionFlagsBits.ViewChannel)) {
+      await replyError(interaction, "É preciso gerenciar o servidor e ter acesso ao canal da interação.");
+      return;
+    }
+    if (interaction.options.getString("origem") !== "historico" &&
+        !interaction.appPermissions.has(PermissionFlagsBits.AttachFiles)) {
+      await replyError(interaction, "O bot precisa de permissão para anexar arquivos neste canal.");
+      return;
+    }
     const workNumber = interaction.options.getInteger("obra") ?? undefined;
     const works = workNumber === undefined ? undefined : await getActiveNumberedMonitorWorks();
     const work = works && resolveMonitorWorkNumber(works, workNumber!);
@@ -775,7 +792,7 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     }
     const progress: string[] = [];
     const updateProgress = async (message: string) => {
-      progress.push(message);
+      progress.push(safeText(message));
       await interaction.editReply({
         content: [
           "🧭 **Caminho do teste**",
@@ -790,13 +807,19 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
         await previewHistory(interaction, work, "consulta salva");
         return;
       }
-      const result = await runTestNotification(updateProgress, work?.id, interaction.options.getBoolean("duas_imagens") ?? false);
+      const pair = interaction.options.getBoolean("duas_imagens") ?? false;
+      const result = interaction.options.getString("origem") === "privado"
+        ? await runTestNotification(updateProgress, work?.id, pair, true)
+        : await runTestNotification(updateProgress, work?.id, pair);
       await interaction.editReply({
+        allowedMentions: { parse: [] },
+        ...(result.privatePreview && result.previewImage
+          ? { files: [{ attachment: result.previewImage, name: "previa-privada.png" }] } : {}),
         content: [
           "✅ **Resultado do teste**",
           ...progress.map((step, index) => `${index + 1}. ${step}`),
           "",
-          "🧪 Notificação de teste enviada no canal do monitor.",
+          result.privatePreview ? "Prévia privada. Nenhuma publicação no canal." : "🧪 Notificação de teste enviada no canal do monitor.",
           `Título escolhido: **${result.title}**`,
           `Capítulo/imagem: ${result.chapter}`,
           `Parser usado: ${result.parser}`,
@@ -805,9 +828,9 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
         ].join("\n"),
       });
     } catch (error) {
-      if (work && error instanceof ListingHttpError) {
+      if (work && (error instanceof ListingHttpError || error instanceof AuthenticationStopped || error instanceof ListingPausedError)) {
         try {
-          await previewHistory(interaction, work, `site indisponível (HTTP ${error.status})`);
+          await previewHistory(interaction, work, error instanceof AuthenticationStopped ? safeText(error.message) : error instanceof ListingPausedError ? safeText(error.message) : `site indisponível (HTTP ${error.status})`);
           return;
         } catch {
           progress.push("O histórico também ficou indisponível.");

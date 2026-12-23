@@ -1,3 +1,4 @@
+import { logger as protectedLog } from "../../lib/logger";
 import {
   ChatInputCommandInteraction,
   SlashCommandBuilder,
@@ -390,7 +391,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
         const embed = await buildEmbed(results, selected, isAdult);
         await interaction.editReply({ content: "", embeds: [embed] });
       } catch (err) {
-        console.error("[recomendar] Erro ao buscar:", err);
+        protectedLog.error({ err }, "[recomendar] Erro ao buscar:");
         await interaction.editReply({
           content: "❌ Erro ao buscar recomendações. Tente novamente.",
         });
@@ -433,7 +434,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
         console.warn("[recomendar] Interação expirou (10062) — ignorado");
         return;
       }
-      console.error("[recomendar] Erro inesperado no handler:", err);
+      protectedLog.error({ err }, "[recomendar] Erro inesperado no handler:");
       try {
         if (!btn.replied && !btn.deferred) {
           await btn.reply({ content: "❌ Ocorreu um erro inesperado. Tente novamente.", ephemeral: true });

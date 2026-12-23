@@ -1,3 +1,5 @@
+import { logger } from "../lib/logger";
+import { pauseStore, PauseStorageError } from "./toomics-pause";
 export const pendingLinkStatus = "Link atualizado — diferença de capítulos pendente";
 
 export class ListingHttpError extends Error {
@@ -46,4 +48,90 @@ export function failedCheck(error: unknown, previousStatus = "", updatedAt = new
 export function waitingForRetry(status: string, now = Date.now()) {
   const match = /^Check failed: .*\|retry=(\d+)$/.exec(status);
   return !!match && Number(match[1]) > now;
+}
+
+// Manual previews must not write to release history or change the automatic schedule.
+export class ListingPausedError extends Error {
+  readonly reason: "paused" | "busy" | "ignored";
+  constructor(reason: "paused" | "busy" | "ignored" = "paused") {
+    super(reason === "busy" ? "Consulta em andamento" : reason === "ignored" ?
+      "Consulta ignorada por indisponibilidade do armazenamento" : "Consulta em pausa após falha anterior");
+    this.reason = reason;
+  }
+}
+
+type LookupWork = { id: number; platform: string; lastStatus: string };
+let occupied = false;
+
+// A response may arrive while the caller is cancelling, capturing or closing.
+// Start persistence at observation time and drain it before releasing the lock.
+export class LookupLease {
+  private pending: Promise<void> = Promise.resolve();
+  private deadline = 0;
+  private refusal?: ListingHttpError;
+  private readonly workId: number;
+  constructor(workId: number) { this.workId = workId; }
+
+  observe = (error: ListingHttpError) => {
+    if (error.status === 403) this.refusal ??= error;
+    if (error.retryAt <= this.deadline) return;
+    this.deadline = error.retryAt;
+    const write = pauseStore.save(this.workId, error.retryAt).catch(() => {
+      logger.error({ workId: this.workId, event: "pause_write_failed", status: error.status },
+        "Pausa conservada somente em memória");
+    });
+    this.pending = Promise.all([this.pending, write]).then(() => undefined);
+  };
+
+  get denial() { return this.refusal; }
+  check() { if (this.refusal) throw this.refusal; }
+  async fail(error: unknown) {
+    if (error instanceof ListingHttpError) this.observe(error);
+    await this.pending;
+  }
+  async release() {
+    try { await this.pending; } finally { occupied = false; }
+  }
+}
+
+export async function acquireLookup(work: LookupWork) {
+  if (work.platform !== "toomics") return;
+  if (occupied) throw new ListingPausedError("busy");
+  if (waitingForRetry(work.lastStatus)) throw new ListingPausedError();
+  occupied = true;
+  try {
+    await pauseStore.preflight();
+    if (await pauseStore.deadline(work.id) > Date.now()) throw new ListingPausedError();
+    return new LookupLease(work.id);
+  } catch (error) {
+    occupied = false;
+    if (error instanceof PauseStorageError) {
+      logger.error({ workId: work.id, event: "pause_storage_unavailable" }, error.message);
+      throw new ListingPausedError("ignored");
+    }
+    throw error;
+  }
+}
+
+export async function guardedLookup<T>(work: LookupWork, run: (lease?: LookupLease) => Promise<T>): Promise<T> {
+  if (work.platform !== "toomics") return run();
+  const lease = await acquireLookup(work);
+  try {
+    const result = await run(lease);
+    lease?.check();
+    return result;
+  } catch (error) {
+    await lease?.fail(error);
+    lease?.check();
+    throw error;
+  } finally {
+    await lease?.release();
+  }
+}
+
+export function forbiddenResponse(status: number, retryAfter?: string) {
+  if (status !== 403) return;
+  return new ListingHttpError("toomics", new Response(null, {
+    status, headers: retryAfter ? { "retry-after": retryAfter } : {},
+  }));
 }

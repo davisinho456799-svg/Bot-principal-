@@ -1,3 +1,4 @@
+import { logger as protectedLog } from "../../lib/logger";
 import {
   ChatInputCommandInteraction,
   SlashCommandBuilder,
@@ -258,7 +259,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
     staffList = data.Page.staff ?? [];
   } catch (error) {
     primaryError = error;
-    console.error("[/autor] AniList indisponível; tentando MangaDex", error);
+    protectedLog.error({ err: error }, "[/autor] AniList indisponível; tentando MangaDex");
   }
 
   if (!staffList.length) {
@@ -269,7 +270,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
         source = "mangadex";
       }
     } catch (error) {
-      console.error("[/autor] Falha no fallback MangaDex", error);
+      protectedLog.error({ err: error }, "[/autor] Falha no fallback MangaDex");
     }
   }
 
@@ -340,7 +341,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
       staffFull = data.Staff;
     }
   } catch (error) {
-    console.error("[/autor] Falha ao buscar obras", error);
+    protectedLog.error({ err: error }, "[/autor] Falha ao buscar obras");
     await interaction.editReply(
       source === "mangadex"
         ? "❌ Não foi possível carregar as obras pelo MangaDex. Tente novamente."

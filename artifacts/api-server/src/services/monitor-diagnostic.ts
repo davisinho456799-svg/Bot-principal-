@@ -1,3 +1,6 @@
+import { safeText } from "../lib/sanitize";
+import { authLabels, AuthenticationStopped, type AuthState } from "./toomics-auth";
+import { acquireLookup, ListingHttpError, ListingPausedError } from "./monitor-listing";
 import { traceLookup } from "./monitor-access-trace";
 import { db } from "@workspace/db";
 import { monitorConfigTable } from "@workspace/db/schema";
@@ -19,8 +22,9 @@ const MAX_DIAGNOSTIC_MS = 6 * 60_000;
 
 export type WorkDiagnostic = {
   workId: number; number: number; title: string;
-  status: "completed" | "empty" | "failed" | "interrupted";
+  status: "paused" | "busy" | "ignored" | "completed" | "empty" | "failed" | "interrupted";
   durationMs: number; lookupMs: number; captureMs: number; cleanupMs: number;
+  authState?: AuthState;
   chaptersFound: number; imageCaptured: boolean;
   browser?: {
     page: string;
@@ -37,7 +41,7 @@ export type WorkDiagnostic = {
 
 function safeDiagnosticError(error: unknown): string {
   const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  const safe = raw
+  const safe = safeText(raw)
     .replace(/\bpostgres(?:ql)?:\/\/[^\s"'<>]+/gi, "[database-url]")
     .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, "[url]")
     .replace(/\b(?:bearer|bot)\s+[A-Za-z0-9._-]{8,}/gi, "[redacted-credential]")
@@ -50,7 +54,9 @@ function safeDiagnosticError(error: unknown): string {
   return safe || "Falha sem detalhe.";
 }
 
-function safeAuthenticationStatus(value: string): string {
+export function safeAuthenticationStatus(value: string, state?: AuthState): string {
+  if (state) return authLabels[state];
+  if (Object.values(authLabels).includes(value)) return value;
   const knownStatuses = new Set([
     "nÃ£o aplicÃ¡vel",
     "credenciais nÃ£o configuradas",
@@ -107,6 +113,9 @@ function safeAuthenticationStatus(value: string): string {
 function safePageLabel(finalUrl: string): string {
   try {
     const url = new URL(finalUrl);
+    if (url.hostname === "toomics.com" || url.hostname.endsWith(".toomics.com")) {
+      return url.hostname + (/^\/(?:[a-z]{2,3}\/)?(?:login|signin)\/?$/i.test(url.pathname) ? url.pathname : "/…");
+    }
     return `${url.hostname}${url.pathname}`.slice(0, 160);
   } catch {
     return "pÃ¡gina desconhecida";
@@ -158,6 +167,7 @@ export async function runMonitorDiagnostic(workId?: number) {
     for (const work of selected) {
       if (isInterrupted()) break;
       const workStarted = performance.now();
+      let lease: Awaited<ReturnType<typeof acquireLookup>>;
       let session: BrowserListingSession | undefined;
       const row: WorkDiagnostic = {
         workId: work.id, number: work.displayNumber, title: work.title, status: "completed",
@@ -167,11 +177,15 @@ export async function runMonitorDiagnostic(workId?: number) {
       let phaseStarted = performance.now();
       let phase: "listing" | "capture" = "listing";
       try {
+        lease = await acquireLookup(work);
         session = await traceLookup(work, fields => logger.info({ ...fields, roundId }, "Diagnóstico do monitor"),
-          () => openBrowserListing(work.listingUrl, work.platform as MonitorPlatform, true, signal));
+          () => lease
+            ? openBrowserListing(work.listingUrl, work.platform as MonitorPlatform, true, signal, lease)
+            : openBrowserListing(work.listingUrl, work.platform as MonitorPlatform, true, signal));
         ensureWithinDeadline();
         row.lookupMs = Math.round(performance.now() - phaseStarted);
         if (session.diagnostics) {
+          if (session.diagnostics.authState) row.authState = session.diagnostics.authState;
           row.browser = {
             page: safePageLabel(session.diagnostics.finalUrl),
             title: safeBrowserTitle(session.diagnostics.pageTitle),
@@ -180,7 +194,7 @@ export async function runMonitorDiagnostic(workId?: number) {
             signals: session.diagnostics.signals.filter(signal =>
               ["login", "captcha", "cloudflare", "access-denied", "korean-font-unavailable"].includes(signal),
             ),
-            authentication: safeAuthenticationStatus(session.diagnostics.authentication),
+            authentication: safeAuthenticationStatus(session.diagnostics.authentication, row.authState),
             ...(session.diagnostics.authenticationFailureStage
               ? { authenticationFailureStage: session.diagnostics.authenticationFailureStage }
               : {}),
@@ -212,9 +226,14 @@ export async function runMonitorDiagnostic(workId?: number) {
           row.issue = { stage: "listing", reason: "A listagem nÃ£o encontrou capÃ­tulos utilizÃ¡veis." };
         }
       } catch (error) {
+        error = lease?.denial ?? error;
+        if (error instanceof AuthenticationStopped) row.authState = error.state;
+        await lease?.fail(error);
+        const denied = error instanceof ListingHttpError && error.status === 403;
+        if (denied && isInterrupted()) logger.info({ workId: work.id, status: 403, cancelled: true }, "Diagnóstico interrompido após recusa");
         row[phase === "listing" ? "lookupMs" : "captureMs"] = Math.round(performance.now() - phaseStarted);
-        row.status = isInterrupted() ? "interrupted" : "failed";
-        if (!isInterrupted()) row.issue = { stage: phase, reason: safeDiagnosticError(error) };
+        row.status = denied ? "failed" : isInterrupted() ? "interrupted" : error instanceof ListingPausedError ? error.reason : "failed";
+        if (denied || !isInterrupted()) row.issue = { stage: phase, reason: error instanceof ListingPausedError ? error.message : safeDiagnosticError(error) };
       } finally {
         const cleanupStarted = performance.now();
         try { await session?.close(); }
@@ -224,6 +243,13 @@ export async function runMonitorDiagnostic(workId?: number) {
             row.issue ??= { stage: "cleanup", reason: safeDiagnosticError(error) };
           }
         }
+        finally { await lease?.release(); }
+        if (lease?.denial) {
+          row.status = "failed";
+          row.issue = { stage: phase, reason: safeDiagnosticError(lease.denial) };
+          row.imageCaptured = false;
+          previewImage = undefined;
+        }
         row.cleanupMs = Math.round(performance.now() - cleanupStarted);
         row.durationMs = Math.round(performance.now() - workStarted);
         results.push(row);
@@ -231,9 +257,9 @@ export async function runMonitorDiagnostic(workId?: number) {
       }
     }
     const report = {
-      roundId, status: isInterrupted() ? "interrupted" : results.some(r => r.status === "failed") ? "partial" : "completed",
+      roundId, status: isInterrupted() ? "interrupted" : results.some(r => ["failed","paused","busy","ignored"].includes(r.status)) ? "partial" : "completed",
       durationMs: Math.round(performance.now() - started),
-      worksSkipped: selected.length - results.length,
+      worksSkipped: selected.length - results.filter(row => !["paused","busy","ignored"].includes(row.status)).length,
       results: results.sort((a, b) => b.durationMs - a.durationMs),
       ...(previewImage ? { previewImage } : {}),
     };
@@ -244,7 +270,7 @@ export async function runMonitorDiagnostic(workId?: number) {
 
 export function formatMonitorDiagnostic(report: Awaited<ReturnType<typeof runMonitorDiagnostic>>) {
   const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
-  const status = { completed: "ok", empty: "sem capÃ­tulos", failed: "falha", interrupted: "interrompida" };
+  const status = { paused: "pausada", busy: "ocupada", ignored: "ignorada", completed: "ok", empty: "sem capÃ­tulos", failed: "falha", interrupted: "interrompida" };
   const stage = { listing: "listagem", capture: "captura", cleanup: "fechamento" };
   return [
     "**DiagnÃ³stico â da obra mais lenta para a mais rÃ¡pida**",

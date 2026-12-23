@@ -79,3 +79,15 @@ assert.equal(messages.length,1)
 assert.deepEqual(await query("SELECT chapter_number FROM monitor_history ORDER BY chapter_number"),[{chapter_number:'123.0'},{chapter_number:'136'}])
 await pool.end()
 console.log('PASS signed transfer, concurrent reservation, image, uncertain send, reconciliation and replay')
+const {guardedLookup}=await import('../../artifacts/api-server/src/services/monitor-listing.ts')
+const {PauseStore}=await import('../../artifacts/api-server/src/services/toomics-pause.ts')
+const work={id:1,platform:'toomics',lastStatus:'ok'}
+const before=Date.now()
+await assert.rejects(guardedLookup(work,lease=>thumbnail(payload.chapters[0].images[0],
+ async()=>new Response(null,{status:403,headers:{'retry-after':'86400'}}),lease)),e=>e.status===403)
+const reopened=new PauseStore(process.env.TOOMICS_PAUSE_DIR)
+assert.ok(await reopened.deadline(1)>=before+86400000)
+let touched=false
+await assert.rejects(guardedLookup(work,async()=>{touched=true}),e=>e.reason==='paused')
+assert.equal(touched,false)
+console.log('PASS 403 persisted across store reopening, 24h Retry-After and blocked next call')
