@@ -23,14 +23,25 @@ export PGHOST=/tmp PGDATA=/tmp/data PGUSER=postgres PGDATABASE=postgres
 initdb --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >/dev/null </dev/null
 pg_ctl -o "-k /tmp -c listen_addresses='' -c shared_buffers=32MB" -l /tmp/pg.log -w start >/dev/null </dev/null
 psql -X -v ON_ERROR_STOP=1 -f - >/dev/null 2>/tmp/errors || exit 41
-psql -X -v ON_ERROR_STOP=1 -At -c "
+# A cluster dump may switch databases. Never use a database name as a connection URI.
+psql -X -v ON_ERROR_STOP=1 -Atq -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname ~ '^[a-zA-Z0-9_.-]+$'" >/tmp/catalog || exit 42
+matches=0
+while IFS= read -r db; do
+export PGDATABASE="$db"
+tables=$(psql -X -v ON_ERROR_STOP=1 -Atq -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('monitored_works','monitor_history','detected_chapters','monitor_config')") || exit 42
+[ "$tables" = 4 ] || continue
+checked=$(psql -X -v ON_ERROR_STOP=1 -Atq -c "
 BEGIN READ ONLY;
 SELECT 'verified' WHERE
  EXISTS(SELECT 1 FROM public.monitored_works WHERE id=1 AND platform='toomics')
  AND EXISTS(SELECT 1 FROM public.monitor_history WHERE work_id=1)
  AND EXISTS(SELECT 1 FROM public.detected_chapters WHERE work_id=1)
  AND EXISTS(SELECT 1 FROM public.monitor_config WHERE id=1);
-ROLLBACK;" || exit 42`
+ROLLBACK;") || exit 42
+if [ "$checked" = verified ]; then matches=$((matches+1)); fi
+done </tmp/catalog
+[ "$matches" = 1 ] || exit 42
+echo verified`
 const result=docker(['run','--pull=never','--rm','-i','--name',name,'--network=none','--read-only',
  '--user=postgres','--cap-drop=ALL','--security-opt=no-new-privileges','--memory=768m','--pids-limit=100',
  '--tmpfs','/tmp:rw,nosuid,nodev,size=512m,mode=1777','--tmpfs','/var/lib/postgresql/data:rw,size=1m',
