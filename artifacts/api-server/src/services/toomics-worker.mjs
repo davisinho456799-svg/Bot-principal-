@@ -1,0 +1,63 @@
+import {createPublicKey} from 'node:crypto'
+import {consumer,imageURL} from './toomics-artifact.mjs'
+import {deliveries} from './toomics-deliveries.mjs'
+import {loadMonitorDependency} from '../lib/monitor-dependencies.ts'
+
+export async function thumbnail(url,request){
+  if(!imageURL(url))throw Error('invalid image')
+  const res=await request(url,{redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(12000)})
+  const type=res.headers.get('content-type')?.split(';')[0]
+  if(res.status!==200||!['image/jpeg','image/png','image/webp','image/avif'].includes(type)
+      ||Number(res.headers.get('content-length'))>3000000){
+    await res.body?.cancel().catch(()=>{})
+    throw Object.assign(Error('image unavailable'),{refusal:![502,503,504].includes(res.status)})
+  }
+  const chunks=[]
+  let n=0
+  for await(const part of res.body){
+    if((n+=part.length)>3000000)throw Error('size')
+    chunks.push(part)
+  }
+  return Buffer.concat(chunks)
+}
+
+// A single approved run per startup. No timer or fallback to public posting.
+export async function startDelivery(pool,logger,client,env=process.env,request=fetch,renderer){
+  if(env.TOOMICS_ARTIFACT_MODE!=='deliver')return
+  try{
+    const sha=env.TOOMICS_RESULT_SHA
+    const channel=env.TOOMICS_DELIVERY_CHANNEL
+    const key=createPublicKey(env.TOOMICS_SIGNING_PUBLIC_KEY)
+    if(env.TOOMICS_HANDOFF!=='exclusive-v1'||!client.isReady()||
+       !/^[a-f0-9]{40}$/.test(sha)||key.asymmetricKeyType!=='ed25519'||
+       env.TOOMICS_RESULT_WORKFLOW!=='462898346')throw Error('configuration')
+    const dest=async()=>{
+      const c=await client.channels.fetch(channel)
+      if(c.id!==channel||c.type!==0||!c.guildId)throw Error('channel')
+      return c
+    }
+    const file=id=>'toomics-'+id+'.png'
+    const receipt=(m,id)=>m.attachments.some(a=>a.name===file(id))?
+      {id:m.id,authorId:m.author.id,channelId:m.channelId,batchId:id}:null
+    const {processSigned:inspect,recoverReceipt}=deliveries({pool,channel,bot:client.user.id,
+      sharp:renderer??(await loadMonitorDependency('sharp')).default,
+      loadImages:url=>thumbnail(url,request),
+      async send({batchId:id,png,title,chapters}){
+        const message=await (await dest()).send({content:'**'+title+'** · '+chapters.length+(chapters.length===1?' capítulo novo · capítulo ':' capítulos novos · capítulos ')+chapters.join(', '),
+          allowedMentions:{parse:[]},nonce:id.replaceAll('-','').slice(0,24),enforceNonce:true,
+          files:[{name:file(id),attachment:png}]})
+        return receipt(message,id)
+      },
+      async find(_,id){
+        const messages=await (await dest()).messages.fetch({limit:100})
+        return messages.map(m=>receipt(m,id))
+      }})
+    const scan=consumer({request,token:env.GITHUB_ARTIFACT_TOKEN,workflow:462898346,
+      runId:Number(env.TOOMICS_RESULT_RUN),sha,key,inspect})
+    const status=(await recoverReceipt())??(await scan())
+    logger.info({status},'Toomics: entrega de artefato')
+    return status
+  }catch{
+    logger.warn('Toomics: entrega inconclusiva. Verifique a reserva antes de repetir.')
+  }
+}

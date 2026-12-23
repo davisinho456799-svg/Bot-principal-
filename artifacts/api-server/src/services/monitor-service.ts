@@ -1113,6 +1113,7 @@ async function runMonitorRound(timing: ImageMonitorTiming, client?: Client) {
   let chaptersFound = 0;
   let postsSent = 0;
   for (const work of works) {
+    if (work.platform === "toomics" && work.id === 1 && process.env.TOOMICS_ARTIFACT_MODE === "deliver") continue;
     if (waitingForRetry(work.lastStatus)) continue;
     const workTiming = timing.startWork(work.id, work.title);
     const linkDeltaPending = hasPendingLinkDelta(work.lastStatus);

@@ -1,3 +1,5 @@
+import { startDelivery } from "./services/toomics-worker.mjs";
+import { startArtifactCheck } from "./services/toomics-artifact.mjs";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { pool } from "@workspace/db";
@@ -13,6 +15,7 @@ async function startApplication() {
   try {
     await pool.query("select 1");
     logger.info("Conexão com o PostgreSQL confirmada");
+    if (discordBotEnabled) void startArtifactCheck(pool, logger);
     if (discordBotEnabled && !lightweightBotMode) {
       startDiscordScheduler();
     } else {
@@ -36,6 +39,7 @@ async function startApplication() {
     if (discordBotEnabled) {
       const client = await startBot();
       if (client) {
+          void startDelivery(pool, logger, client);
         void startMonitorScheduler(client).catch((error) => {
           logger.error({ err: error }, "Falha ao iniciar o monitor scheduler");
           process.exitCode = 1;
@@ -60,6 +64,7 @@ async function startApplication() {
     if (discordBotEnabled) {
       void startBot().then((client) => {
         if (client) {
+          void startDelivery(pool, logger, client);
           void startMonitorScheduler(client).catch((error) => {
             logger.error({ err: error }, "Falha ao iniciar o monitor scheduler");
           });

@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {createHash,generateKeyPairSync} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {signedResult} from './result.mjs'
+import {startArtifactCheck} from '../../artifacts/api-server/src/services/toomics-artifact.mjs'
+
+const {privateKey,publicKey}=generateKeyPairSync('ed25519')
+const repo='davisinho456799-svg/Bot-principal-',sha='a'.repeat(40)
+const env={TOOMICS_ARTIFACT_MODE:'deliver',TOOMICS_RESULT_WORKFLOW:'462898346',TOOMICS_RESULT_RUN:'456',
+ TOOMICS_RESULT_SHA:sha,TOOMICS_SIGNING_PUBLIC_KEY:publicKey.export({type:'spki',format:'pem'}),GITHUB_ARTIFACT_TOKEN:'example'}
+const payload={platform:'toomics',id:1,toonId:'7189',title:'Someone Stop Her!',listingUrl:'https://www.toomics.com/uplmscg/episode/toon/7189',
+ chapters:['123','135.5','136'].map((chapter,i)=>({chapter,key:'toomics|someone stop her|'+chapter,episode:String(i+1),images:['https://thumb.toomics.com/a.jpg']}))}
+const data=signedResult(payload,{GITHUB_REPOSITORY:repo,GITHUB_REF:'refs/heads/dev/toomics-actions',GITHUB_EVENT_NAME:'workflow_dispatch',
+ GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:'456',RESULT_WORKFLOW_ID:'462898346',GITHUB_SHA:sha,TOOMICS_APPROVED_SHA:sha},privateKey)
+const zip=execFileSync('python3',['-B','-c','import sys,zipfile,io; b=io.BytesIO(); z=zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED); z.writestr("result.json",sys.stdin.buffer.read()); z.close();sys.stdout.buffer.write(b.getvalue())'],{input:data})
+const run={id:456,path:'.github/workflows/toomics-public.yml',head_branch:'dev/toomics-actions',head_sha:sha,
+ workflow_id:462898346,event:'workflow_dispatch',head_repository:{full_name:repo},created_at:new Date().toISOString(),status:'completed',conclusion:'success',run_attempt:1}
+const a={id:22,name:'toomics-result-456',size_in_bytes:zip.length,digest:'sha256:'+createHash('sha256').update(zip).digest('hex'),expired:false,workflow_run:{id:456,head_sha:sha}}
+import {startDelivery,thumbnail} from '../../artifacts/api-server/src/services/toomics-worker.mjs'
+import pg from 'pg'
+import fs from 'node:fs'
+import sharp from 'sharp'
+globalThis.fetch=()=>{throw Error('offline')}
+const [host]=process.argv.slice(2)
+assert.match(host,/^\/tmp\/receiver-pg\.[a-zA-Z0-9]{8}$/)
+const pool=new pg.Pool({host,user:'lab',database:'postgres',port:5432,ssl:false,max:10})
+const query=(sql,args)=>pool.query(sql,args).then(x=>x.rows)
+const [server]=await query("SELECT version(),inet_server_addr() addr,current_setting('data_directory') dir")
+assert.equal(server.addr,null)
+assert.equal(server.dir,host+'/data')
+console.log(server.version.split(' on ')[0])
+const channel='100000000000000001',bot='100000000000000002'
+const title='Someone Stop Her!',listingUrl='https://www.toomics.com/uplmscg/episode/toon/7189'
+const img=await sharp({create:{width:240,height:140,channels:3,background:'#147795'}}).png().toBuffer()
+ await pool.query(`CREATE TABLE monitored_works(id int primary key,title text,platform text,listing_url text,active boolean,chapters_seen int default 0,last_published_at timestamptz,updated_at timestamptz);
+ CREATE TABLE monitor_history(work_id int, chapter_number text,notified_at timestamptz);
+ CREATE TABLE detected_chapters(work_id int,chapter_number text,chapter_key text,thumbnail_url text,published_at timestamptz,delivery_pending boolean,unique(work_id,chapter_key));
+ INSERT INTO monitor_history VALUES(1,'123.0');
+ INSERT INTO detected_chapters VALUES(1,'135.50');`)
+ await query("INSERT INTO monitored_works VALUES(1,$1,'toomics',$2,true)",[title,listingUrl])
+ await pool.query(fs.readFileSync('docs/toomics-deliveries.proposal.sql','utf8'))
+await pool.query("ALTER TABLE monitored_works ADD COLUMN last_status text default 'ok'; CREATE TABLE monitor_config(id int,discord_channel_id text); INSERT INTO monitor_config VALUES(1,'100000000000000001')")
+Object.assign(env,{TOOMICS_DELIVERY_CHANNEL:channel,TOOMICS_HANDOFF:'exclusive-v1'})
+const messages=[]
+let images=0
+const client={isReady:()=>true,user:{id:bot},channels:{fetch:async()=>({
+ id:channel,type:0,guildId:'lab',messages:{fetch:async()=>messages},
+ send:async m=>{
+   assert.match(m.content,/capítulo 136$/)
+   assert.equal((await sharp(m.files[0].attachment).metadata()).width,920)
+   messages.push({id:'100000000000000003',author:{id:bot},channelId:channel,attachments:m.files})
+   throw Error('lost ack')
+ }})}}
+async function request(url,options){
+ if(url.startsWith('https://thumb.toomics.com/')){
+   assert.equal(options.credentials,'omit')
+   assert.equal(options.headers,undefined)
+   images++
+   return new Response(img,{headers:{'content-type':'image/png'}})
+ }
+ if(url==='https://x.blob.core.windows.net/zip')return new Response(zip)
+ if(url.endsWith('/zip'))return new Response(null,{status:302,headers:{location:'https://x.blob.core.windows.net/zip'}})
+ if(url.includes('/artifacts?'))return Response.json({total_count:1,artifacts:[a]})
+ return Response.json({workflow_runs:[run]})
+}
+const go=()=>startDelivery(pool,console,client,env,request,sharp)
+await assert.rejects(thumbnail(payload.chapters[0].images[0],async()=>new Response(null,{status:403})),e=>e.refusal)
+await pool.query("UPDATE monitored_works SET last_status='Check failed: denied|retry=9999999999999'")
+assert.equal(await go(),'review')
+assert.equal(images,0)
+await pool.query("UPDATE monitored_works SET last_status='ok'")
+await Promise.all([go(),go()])
+assert.equal(messages.length,1)
+assert.equal(images,1)
+await startDelivery(pool,console,client,env,globalThis.fetch,sharp)
+assert.equal(await go(),'known')
+assert.equal(messages.length,1)
+assert.deepEqual(await query("SELECT chapter_number FROM monitor_history ORDER BY chapter_number"),[{chapter_number:'123.0'},{chapter_number:'136'}])
+await pool.end()
+console.log('PASS signed transfer, concurrent reservation, image, uncertain send, reconciliation and replay')

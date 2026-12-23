@@ -1,0 +1,4 @@
+import type { pool } from "@workspace/db";
+import type { logger } from "../lib/logger";
+import type { Client } from "discord.js";
+export function startDelivery(db: typeof pool, log: typeof logger, client: Client): Promise<unknown>;
