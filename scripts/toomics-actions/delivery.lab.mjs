@@ -10,9 +10,33 @@ const repo='davisinho456799-svg/Bot-principal-',sha='a'.repeat(40)
 const env={TOOMICS_ARTIFACT_MODE:'deliver',TOOMICS_RESULT_WORKFLOW:'462898346',TOOMICS_RESULT_RUN:'456',
  TOOMICS_RESULT_SHA:sha,TOOMICS_SIGNING_PUBLIC_KEY:publicKey.export({type:'spki',format:'pem'}),GITHUB_ARTIFACT_TOKEN:'example'}
 const multi=process.env.LAB_MULTI==='1'
-const payload={platform:'toomics',id:1,toonId:'7189',title:'Someone Stop Her!',listingUrl:'https://www.toomics.com/uplmscg/episode/toon/7189',
+const fixture={platform:'toomics',id:1,toonId:'7189',title:'Someone Stop Her!',listingUrl:'https://www.toomics.com/uplmscg/episode/toon/7189',
  chapters:['123','135.5','136',...(multi?['136.5','137']:[])].map((chapter,i)=>({chapter,key:'toomics|someone stop her|'+chapter,episode:String(i+1),images:['https://thumb.toomics.com/'+chapter+'.jpg']}))}
-const data=signedResult(payload,{GITHUB_REPOSITORY:repo,GITHUB_REF:'refs/heads/dev/toomics-actions',GITHUB_EVENT_NAME:'workflow_dispatch',
+// Optional contract check against a trusted local checkout of dev/toomics-actions.
+async function parsedFixture(root){
+  const {pathToFileURL}=await import('node:url')
+  const {resolve}=await import('node:path')
+  const entry=file=>pathToFileURL(resolve(root,'scripts/toomics-actions',file)).href
+  const {probe}=await import(entry('probe.mjs'))
+  const {select,signedResult:sign}=await import(entry('result.mjs'))
+  const card=n=>`<li class="eps__li"><a href="/webtoon/detail/code/${Number(n)*10000}/ep/${n}/toon/7189"><img data-src="https://thumb.toomics.com/${Number(n)}.jpg"><div class="ep__episode">${n}</div></a></li>`
+  const numbers=multi?['137','136.50','136','136.5','135.50']:['136','135.50']
+  let calls=0
+  const result=await probe({baseline:'135.50',request:async(url,options)=>{
+    calls++
+    assert.equal(url,fixture.listingUrl)
+    assert.equal(options.credentials,'omit')
+    return new Response(numbers.map(card).join(''),{headers:{'content-type':'text/html'}})
+  }})
+  assert.equal(calls,1)
+  assert.equal(result.result,'listing')
+  const payload=select(result)
+  assert.deepEqual(payload.chapters.map(c=>c.chapter),multi?['136','136.5','137']:['136'])
+  return {payload,sign}
+}
+const {payload,sign}=process.env.LAB_PRODUCER_ROOT?
+  await parsedFixture(process.env.LAB_PRODUCER_ROOT):{payload:fixture,sign:signedResult}
+const data=sign(payload,{GITHUB_REPOSITORY:repo,GITHUB_REF:'refs/heads/dev/toomics-actions',GITHUB_EVENT_NAME:'workflow_dispatch',
  GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:'456',RESULT_WORKFLOW_ID:'462898346',GITHUB_SHA:sha,TOOMICS_APPROVED_SHA:sha},privateKey)
 const zip=execFileSync('python3',['-B','-c','import sys,zipfile,io; b=io.BytesIO(); z=zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED); z.writestr("result.json",sys.stdin.buffer.read()); z.close();sys.stdout.buffer.write(b.getvalue())'],{input:data})
 const run={id:456,path:'.github/workflows/toomics-public.yml',head_branch:'dev/toomics-actions',head_sha:sha,
