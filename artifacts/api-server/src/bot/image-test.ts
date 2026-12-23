@@ -9,6 +9,7 @@ export function imageTestConfig(): Config | undefined {
   const channel = "1584241179250393160";
   const webhook = "1584242024658370592";
   if (process.env.DISCORD_TEST_DISABLED !== "true") return { channel, webhook };
+  return undefined;
 }
 
 export function registerImageTest(client: Client, test: Config) {
