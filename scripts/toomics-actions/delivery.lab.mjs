@@ -91,3 +91,15 @@ let touched=false
 await assert.rejects(guardedLookup(work,async()=>{touched=true}),e=>e.reason==='paused')
 assert.equal(touched,false)
 console.log('PASS 403 persisted across store reopening, 24h Retry-After and blocked next call')
+const {watchDelivery}=await import('../../artifacts/api-server/src/services/toomics-worker.mjs')
+const opts={...env,TOOMICS_FOLLOW_SIGNED:'true'}
+const timers=[]
+let ticks=0
+const poll=()=>watchDelivery(pool,console,client,opts,async()=>++ticks===1?'known':'review',
+ (fn,ms)=>{assert.equal(ms,900000); timers.push(fn);return {unref(){}}})
+await Promise.all([poll(),poll()])
+assert.equal(ticks,1)
+await timers.shift()()
+assert.equal(ticks,2)
+assert.equal(timers.length,0)
+console.log('PASS single watcher and stop on review')

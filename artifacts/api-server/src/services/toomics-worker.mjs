@@ -56,7 +56,7 @@ export async function startDelivery(pool,logger,client,env=process.env,request=f
         return messages.map(m=>receipt(m,id))
       }})
     const scan=consumer({request,token:env.GITHUB_ARTIFACT_TOKEN,workflow:462898346,
-      runId:Number(env.TOOMICS_RESULT_RUN),sha,key,
+      runId:Number(env.TOOMICS_RESULT_RUN),sha,key,follow:env.TOOMICS_FOLLOW_SIGNED==="true",
       inspect:(payload,id)=>guardedLookup({platform:'toomics',id:payload.id,lastStatus:''},async guard=>{
         lease=guard
         return processSigned(payload,id)
@@ -67,4 +67,26 @@ export async function startDelivery(pool,logger,client,env=process.env,request=f
   }catch{
     logger.warn('Toomics: entrega inconclusiva. Verifique a reserva antes de repetir.')
   }
+}
+
+// Only poll GitHub. Never dispatch a workflow or retry a refused delivery.
+const running=new WeakSet()
+export async function watchDelivery(pool,logger,client,env=process.env,tick=startDelivery,schedule=setTimeout){
+  if(env.TOOMICS_ARTIFACT_MODE!=='deliver'||running.has(client))return
+  if(env.TOOMICS_FOLLOW_SIGNED!=='true')return tick(pool,logger,client,env)
+  running.add(client)
+  async function next(){
+    try{
+      if(!client.isReady()||env.TOOMICS_ARTIFACT_MODE!=='deliver'||env.TOOMICS_FOLLOW_SIGNED!=='true')return
+      const status=await tick(pool,logger,client,env)
+      if(!['empty','waiting','sent','known'].includes(status)){
+        logger.warn('Toomics: acompanhamento suspenso para revisão.')
+        return
+      }
+      schedule(next,15*60*1000).unref()
+    }catch{
+      logger.warn('Toomics: acompanhamento interrompido.')
+    }
+  }
+  return next()
 }

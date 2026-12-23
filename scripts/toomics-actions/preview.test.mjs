@@ -87,3 +87,26 @@ for(const [name,options] of Object.entries({
  assert.equal(t.sql.length,0)
  assert.equal(t.logs.length,1)
 })
+
+import {consumer} from '../../artifacts/api-server/src/services/toomics-artifact.mjs'
+for(const [name,change,expected] of [
+ ['signed latest',{},'sent'],['failure',{conclusion:'failure'}],['isolated rerun',{run_attempt:2}],
+ ['other hash',{head_sha:'b'.repeat(40)}],['before floor',{id:440}],['queue',{status:'queued'},'waiting'],
+ ['race',{}],['no artifact',{},'empty'],['expired',{ }]
+])test('follow '+name,async()=>{
+ let calls=0, accepted=0
+ const request=async url=>{
+   calls++
+   if(url.endsWith('/zip'))return new Response(null,{status:302,headers:{location:'https://x.blob.core.windows.net/a'}})
+   if(url.endsWith('/a'))return new Response(zip)
+   if(url.includes('/artifacts?'))return Response.json(name==='no artifact'?{total_count:0,artifacts:[]}:
+     {total_count:1,artifacts:[{...a,expired:name==='expired'}]})
+   const update=name==='race'&&calls>1?{id:457}:change
+   return Response.json({workflow_runs:[{...run,...update},run]})
+ }
+ const scan=consumer({request,token:'example',workflow:123,sha,key:publicKey,runId:450,follow:true,
+   inspect:()=>{accepted++;return 'sent'}})
+ if(expected)assert.equal(await scan(),expected)
+ else await assert.rejects(scan())
+ assert.equal(accepted,name==='signed latest'?1:0)
+})

@@ -69,7 +69,7 @@ async function bounded(res,max){
   for await(const chunk of res.body){n+=chunk.length;check(n<=max);chunks.push(chunk)}
   return Buffer.concat(chunks)
 }
-export function consumer({request,token,workflow,sha,key,inspect,runId}){
+export function consumer({request,token,workflow,sha,key,inspect,runId,follow=false}){
   check(token&&positive(runId)&&positive(workflow)&&typeof request==='function')
   const api=path=>request(root+path,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},redirect:'manual',signal:AbortSignal.timeout(15000)})
   async function json(path){
@@ -83,8 +83,14 @@ export function consumer({request,token,workflow,sha,key,inspect,runId}){
     for(let page=1;page<=10;page++){
       const list=await json('/workflows/'+workflow+'/runs?per_page=100&page='+page)
       check(Array.isArray(list.workflow_runs))
-      for(const r of list.workflow_runs){
-        if(r.id!==runId || r.path!=='.github/workflows/toomics-public.yml' || r.status!=='completed'||r.conclusion!=='success'||r.run_attempt!==1||
+      // Never fall back to a previous success after a refusal or incomplete run.
+      const latest=list.workflow_runs[0]
+      if(follow){
+        check(positive(latest?.id)&&latest.id>=runId)
+        if(['queued','in_progress','waiting','pending'].includes(latest.status))return 'waiting'
+      }
+      for(const r of follow?[latest]:list.workflow_runs){
+        if((!follow && r.id!==runId) || r.path!=='.github/workflows/toomics-public.yml' || r.status!=='completed'||r.conclusion!=='success'||r.run_attempt!==1||
            r.head_branch!=='dev/toomics-actions'||r.head_sha!==sha||r.workflow_id!==workflow||
            r.head_repository?.full_name!==repo||r.event!=='workflow_dispatch')continue
         const c=context({run:r.id,workflow,sha,attempt:1})
@@ -95,6 +101,7 @@ export function consumer({request,token,workflow,sha,key,inspect,runId}){
         check(list.total_count===list.artifacts.length)
         const found=list.artifacts.filter(a=>a.name==='toomics-result-'+r.id)
 
+        if(follow && found.length===0)return 'empty'
         const [a]=found
         check(found.length===1&&positive(a.id)&&a.expired===false&&a.size_in_bytes>0&&a.size_in_bytes<=limit*2&&a.workflow_run?.id===r.id&&a.workflow_run.head_sha===sha)
         const redir=await api('/artifacts/'+a.id+'/zip')
@@ -108,9 +115,15 @@ export function consumer({request,token,workflow,sha,key,inspect,runId}){
         check(bytes.length===a.size_in_bytes&&a.digest==='sha256:'+hash(bytes))
         const m=open(unpack(bytes),c,key)
         check(m.issued>=created-60000)
+        if(follow){
+          const head=await json('/workflows/'+workflow+'/runs?per_page=1')
+          const current=head.workflow_runs?.[0]
+          check(current?.id===r.id&&current.head_sha===sha&&current.run_attempt===1&&
+            current.status==='completed'&&current.conclusion==='success')
+        }
         return inspect(m.payload,m.id,m.issued)
       }
-      if(list.workflow_runs.length<100)break
+      if(follow||list.workflow_runs.length<100)break
     }
     throw Error('Histórico incompleto')
   }
