@@ -1,8 +1,6 @@
 name: Toomics public diagnostic
 on:
   workflow_dispatch:
-  push:
-    branches: [dev/toomics-actions]
 
 permissions:
   contents: read
@@ -14,7 +12,7 @@ concurrency:
 
 jobs:
   toomics-listing:
-    if: github.run_attempt == 1 && vars.TOOMICS_APPROVED_SHA == github.sha
+    if: github.repository == 'davisinho456799-svg/Bot-principal-' && github.ref == 'refs/heads/dev/toomics-actions' && github.run_attempt == 1 && vars.TOOMICS_APPROVED_SHA == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
@@ -68,6 +66,7 @@ jobs:
           APPROVED_RUN: ${{ steps.policy.outputs.approved_run }}
           PREVIOUS: ${{ steps.history.outputs.previous }}
           TOOMICS_LAST_CHAPTER: ${{ vars.TOOMICS_LAST_CHAPTER }}
+          EXPORT_RESULTS: ${{ vars.TOOMICS_EXPORT_RESULTS }}
         run: node scripts/toomics-actions/run.mjs
       - name: Sem consulta externa
         if: always() && steps.live.outputs.not_sent == 'true'
@@ -80,4 +79,20 @@ jobs:
           path: ${{ runner.temp }}/toomics-state/state.json
           if-no-files-found: error
           retention-days: 90
+          overwrite: false
+      - name: Assinar somente resultados autorizados
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev/toomics-actions' && steps.live.outputs.workflow_id != '' && vars.TOOMICS_EXPORT_RESULTS == 'true'
+        id: signed
+        env:
+          RESULT_WORKFLOW_ID: ${{ steps.live.outputs.workflow_id }}
+          RESULT_KEY: ${{ secrets.TOOMICS_SIGNING_PRIVATE_KEY }}
+        run: node scripts/toomics-actions/result.mjs
+      - name: Publicar resultado separado das pausas
+        if: success() && steps.signed.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: toomics-result-${{ github.run_id }}
+          path: ${{ runner.temp }}/result.json
+          retention-days: 7
+          if-no-files-found: error
           overwrite: false

@@ -196,7 +196,7 @@ export async function probe({ baseline, request, inspectHtml = inspect, launch =
       result, status, retryAt, cards, ignored, chapters: sorted.length,
       images: sorted.reduce((total, item) => total + item.images.length, 0),
       latest: sorted.at(-1).chapter, candidates: previous === null ? null : candidates.length,
-      // Intentionally memory-only until a real authorized run has validated access.
+      // Only the optional signing step may export validated public candidates.
       payload: { ...work, platform: "toomics", chapters: candidates },
     };
   } catch {

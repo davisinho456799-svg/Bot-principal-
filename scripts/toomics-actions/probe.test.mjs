@@ -378,3 +378,27 @@ test("artifact metadata: expiration, deletion, duplicates and wrong run stop rec
   for(const list of [[],[item,item],[{...item,expired:true}],[{...item,expires_at:new Date(now-hour).toISOString()}],
     [{...item,workflow_run:{id:18}}],[{...item,size_in_bytes:0}]]) await assert.rejects(locate(list));
 });
+
+import {generateKeyPairSync,verify} from "node:crypto";
+import {select,signedResult} from "./result.mjs";
+const keys = generateKeyPairSync("ed25519");
+const context = {GITHUB_RUN_ID:"22",RESULT_WORKFLOW_ID:"17",GITHUB_SHA:"a".repeat(40),
+  TOOMICS_APPROVED_SHA:"a".repeat(40),GITHUB_RUN_ATTEMPT:"1",GITHUB_EVENT_NAME:"workflow_dispatch",
+  GITHUB_REF:"refs/heads/dev/toomics-actions",GITHUB_REPOSITORY:"davisinho456799-svg/Bot-principal-"};
+test("blocked and empty listings produce no export",()=>{
+  assert.throws(()=>select({result:"listing",status:403}));
+  assert.equal(select({result:"listing",status:200,payload:{...work,platform:"toomics",chapters:[]}}),null);
+});
+test("offline listing -> signed result, scoped metadata and no extra fields",async()=>{
+  const report = await fixture(card("123")+card("124.5"));
+  const payload = select(report);
+  payload.cookie="redaction-fixture";
+  const out=JSON.parse(signedResult(payload,context,keys.privateKey));
+  assert.ok(verify(null,Buffer.from(out.data),keys.publicKey,Buffer.from(out.signature,"base64")));
+  assert.ok(!out.data.includes("redaction-fixture"));
+  assert.deepEqual(JSON.parse(out.data).payload.chapters.map(c=>c.chapter),["123","124.5"]);
+  for(const change of [{GITHUB_SHA:"b".repeat(40)},{GITHUB_EVENT_NAME:"push"},{GITHUB_RUN_ATTEMPT:"2"},{GITHUB_REF:"refs/heads/bot"}])
+    assert.throws(()=>signedResult(payload,{...context,...change},keys.privateKey));
+  payload.chapters[0].images[0]+="?token=fake";
+  assert.throws(()=>signedResult(payload,context,keys.privateKey));
+});
