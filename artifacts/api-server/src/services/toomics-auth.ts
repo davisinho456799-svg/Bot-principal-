@@ -14,13 +14,17 @@ export function trustedOrigin(value: string) {
 // A visible account sign-out action is positive UI evidence, not a server guarantee.
 export async function signedIn(page: Page) {
   if (!trustedOrigin(page.url())) return false;
+  // A login dialog overrides any leftover navigation link from an older session.
+  if (await page.locator('input[type="password"]:visible').count().catch(() => 1)) return false;
+  const origin = new URL(page.url()).origin;
+  if (!trustedOrigin(origin)) return false;
   return page.locator('a[href*="/logout"]:visible, form[action*="/logout"] button:visible')
-    .evaluateAll(nodes => nodes.some(node => {
+    .evaluateAll((nodes, expected) => location.origin === expected && nodes.some(node => {
       const target = node instanceof HTMLAnchorElement ? node.href : node.closest("form")?.action;
       if (!target) return false;
       const url = new URL(target);
-      return url.origin === location.origin && /\/logout\/?$/i.test(url.pathname);
-    })).catch(() => false);
+      return !url.username && !url.password && url.origin === expected && /\/logout\/?$/i.test(url.pathname);
+    }), origin).catch(() => false);
 }
 
 export function authState(post: string, failed: boolean, positive: boolean): AuthState {

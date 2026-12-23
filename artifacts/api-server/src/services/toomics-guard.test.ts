@@ -62,6 +62,16 @@ it("stops manual lookup at the first simulated 403, skips HTML and preserves pau
     await page.route("**/*", (route: Route) => route.fulfill({ contentType: "text/html", body: '<a href="/logout">Logout</a>' }));
     await page.goto(url);
     expect(await signedIn(page)).toBe(true);
+    for (const [html, expected] of [
+      ['<a href="/logout">Exit</a><input type="password">', false],
+      ['<a href="/logout">Exit</a><input type="password" hidden>', true],
+      ['<a href="https://other.invalid/logout">Exit</a>', false],
+      ['<a href="https://example@www.toomics.com/logout">Exit</a>', false],
+      ['<a hidden href="/logout">Exit</a>', false],
+    ] as const) {
+      await page.setContent(html);
+      expect(await signedIn(page)).toBe(expected);
+    }
     await context.addCookies([{ name: "sensitive", value: "secret", url, secure: true, httpOnly: true }]);
     const write = vi.fn();
     await traceLookup(work, write, () => countSessionCookies(context, url, "cookies_initial"));
