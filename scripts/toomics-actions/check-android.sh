@@ -70,6 +70,37 @@ if ! gzip -dc <"$selected" 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOS
       *'connection '*|*'connect to server'*) reason=CONEXAO_LOCAL ;;
     esac
   done <"$d/restore"
+  if [[ $state == 42809 ]]; then
+    reason=TIPO_INCOMPATIVEL
+    case "$msg" in
+      *'is not a sequence'*) reason=NAO_SEQUENCIA ;;
+      *'is not a view'*) reason=NAO_VIEW ;;
+      *'is not a table'*) reason=NAO_TABELA ;;
+      *'is not an index'*) reason=NAO_INDICE ;;
+      *'is not a function'*) reason=NAO_FUNCAO ;;
+      *'is not a procedure'*) reason=NAO_PROCEDIMENTO ;;
+      *'is an aggregate function'*) reason=AGREGACAO ;;
+      *'is not a materialized view'*) reason=NAO_VIEW_MATERIALIZADA ;;
+      *'is not a partition'*) reason=NAO_PARTICAO ;;
+      *'is not owned by'*) reason=PROPRIETARIO ;;
+    esac
+    # Only report fixed SQL keywords, never object names, literals or free text.
+    op=OUTRO
+    location=0
+    n=0
+    while IFS= read -r sql; do
+      ((++n))
+      if [[ $sql =~ ^(CREATE|ALTER|DROP|COMMENT[[:space:]]ON)[[:space:]](TABLE|INDEX|VIEW|MATERIALIZED[[:space:]]VIEW|SEQUENCE|SCHEMA|TYPE|DOMAIN|DATABASE|EXTENSION|FUNCTION|PROCEDURE|TRIGGER|ROLE|CONSTRAINT|AGGREGATE|POLICY|RULE|PUBLICATION)([[:space:]]|$) ]]; then
+        op="${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"
+        location=$n
+      elif [[ $sql =~ ^(COPY|GRANT|REVOKE|SET|INSERT|SELECT|UPDATE|CALL|DO|DELETE|RESET|TRUNCATE)[[:space:]] ]]; then
+        op=${BASH_REMATCH[1]}
+        location=$n
+      fi
+      (( n >= line )) && break
+    done < <(gzip -dc <"$selected" 2>/dev/null)
+    echo "Indicio=${op//[[:space:]]/_} inicio=$location"
+  fi
   if [[ ${codes[1]} == 0 ]]; then reason=DESCOMPRESSAO; fi
   fail "SQL_INCOMPLETO motivo=$reason SQLSTATE=$state linha=$line psql=${codes[1]}"
 fi
