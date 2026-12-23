@@ -671,8 +671,14 @@ async function loginToomics(
             (submit as HTMLButtonElement).form !== form) return false;
         const action = submit.hasAttribute("formaction") ? (submit as HTMLButtonElement).formAction : form.action;
         const method = submit.hasAttribute("formmethod") ? (submit as HTMLButtonElement).formMethod : form.method;
-        return method.toLowerCase() === "post" && new URL(action).origin === location.origin &&
-          new URL(form.action).origin === location.origin;
+        const target = submit.getAttribute("formtarget") ?? form.getAttribute("target") ??
+          document.querySelector("base[target]")?.getAttribute("target") ?? "_self";
+        return user.isConnected && pass.isConnected && submit.isConnected &&
+          ["", "_self"].includes(target.toLowerCase()) && method.toLowerCase() === "post" &&
+          [action, form.action].every(value => {
+            const url = new URL(value);
+            return url.protocol === "https:" && url.origin === location.origin && !url.username && !url.password;
+          });
       }, [emailField, passwordField, button]).catch(() => false);
     };
     const unsafe = "unknown";
@@ -680,12 +686,12 @@ async function loginToomics(
     if (!await safeForm()) return unsafe;
     progress.stage = "preenchimento do e-mail";
     await emailField.fill(email);
+    await checkAccessPage(page);
     if (!await safeForm()) return unsafe;
     progress.stage = "preenchimento da senha";
     await passwordField.fill(password);
-    if (!await safeForm()) return unsafe;
-
     await checkAccessPage(page);
+    if (!await safeForm()) return unsafe;
     const action = await button.evaluate(node => {
       const control = node as HTMLButtonElement;
       return control.hasAttribute("formaction") ? control.formAction : control.form!.action;

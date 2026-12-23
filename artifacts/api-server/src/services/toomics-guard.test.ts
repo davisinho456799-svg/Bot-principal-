@@ -78,8 +78,12 @@ it("stops manual lookup at the first simulated 403, skips HTML and preserves pau
     expect(write.mock.calls[0][0]).toMatchObject({ secureCookies: 1, httpOnlyCookies: 1, persistentCookies: 0 });
     expect(JSON.stringify(write.mock.calls)).not.toMatch(/sensitive|secret/);
     await page.close();
+    const filled: string[] = [];
     vi.spyOn(context, "newPage").mockImplementation(async () => {
       const next = await original();
+      if (work.id >= 818) next.on("console", message => {
+        if (["email-filled", "password-filled"].includes(message.text())) filled.push(message.text());
+      });
       if (work.id === 817) next.on("response", (response: BrowserResponse) => {
         if (response.status() === 403) cancel.abort();
       });
@@ -87,6 +91,18 @@ it("stops manual lookup at the first simulated 403, skips HTML and preserves pau
       vi.spyOn(next, "route").mockImplementation(async () => {
         await route("**/*", (request: Route) => {
           requests.push(request.request().url());
+          if (work.id >= 818) {
+            if (request.request().url() === url) return request.fulfill({ contentType: "text/html", body: "<main>Listing</main>" });
+            if (!request.request().url().endsWith("/por/login")) return request.abort();
+            const change = work.id === 818 ? "document.title='Attention Required! | Cloudflare'" :
+              work.id === 819 ? "this.form.action='https://other.invalid/session'" : "";
+            const target = work.id === 820 ? 'formtarget="_blank"' : "";
+            return request.fulfill({ contentType: "text/html", body: `
+              <form method="post" action="/session">
+              <input id="user_id" type="email" oninput="console.log('email-filled');${change}">
+              <input type="password" oninput="console.log('password-filled')">
+              <button type="submit" ${target}>Login</button></form>` });
+          }
           if (work.id === 815) {
             return request.fulfill({ contentType: "text/html", body: "<title>Attention Required! | Cloudflare</title>" });
           }
@@ -152,6 +168,18 @@ it("stops manual lookup at the first simulated 403, skips HTML and preserves pau
     await expect(openBrowserListing(url, "toomics", true, cancel.signal)).rejects.toMatchObject({status:403});
     expect(cancel.signal.aborted).toBe(true);
     expect(context.pages()).toHaveLength(0);
+    for (const id of [818, 819, 820]) {
+      work.id = id;
+      const before = requests.length;
+      filled.length = 0;
+      await expect(runTestNotification(undefined, id)).rejects.toMatchObject({
+        state: id === 818 ? "manual_verification" : "unknown",
+      });
+      expect(filled).toEqual(id === 820 ? [] : ["email-filled"]);
+      expect(requests.slice(before)).toEqual([url, "https://global.toomics.com/por/login"]);
+      expect(context.pages()).toHaveLength(0);
+      expect(fetch).not.toHaveBeenCalled();
+    }
     work.id = 811;
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 3600001);
@@ -162,4 +190,4 @@ it("stops manual lookup at the first simulated 403, skips HTML and preserves pau
     vi.restoreAllMocks();
     await browser.close();
   }
-}, 40000);
+}, 75000);
