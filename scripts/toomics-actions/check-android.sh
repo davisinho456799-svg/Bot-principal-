@@ -38,7 +38,41 @@ pg_ctl -D "$d/db" -l "$d/log" -o "-k $d -c listen_addresses='' -c shared_buffers
 query(){ psql -X -w -v ON_ERROR_STOP=1 -Atq -c "$1" 2>/dev/null; }
 [[ $(query "SELECT current_setting('data_directory') WHERE inet_server_addr() IS NULL AND current_setting('listen_addresses')=''") == "$d/db" ]] || fail 'ISOLAMENTO_FALHOU'
 echo 'Restaurando apenas na instância temporária...'
-gzip -dc <"$selected" 2>/dev/null | psql -X -w -v ON_ERROR_STOP=1 -f - >/dev/null 2>"$d/restore" || fail 'SQL_INCOMPLETO'
+# Never print dump contents, object identifiers or raw diagnostics.
+export LC_ALL=C
+version=$(query "SELECT current_setting('server_version_num')::int/10000")
+[[ $version =~ ^[0-9]{1,3}$ ]] || fail 'VERSAO_INDISPONIVEL'
+echo "PostgreSQL local $version"
+if ! gzip -dc <"$selected" 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f - >/dev/null 2>"$d/restore"; then
+  codes=("${PIPESTATUS[@]}")
+  reason=INDEFINIDO
+  state=NA
+  line=0
+  while IFS= read -r msg; do
+    if [[ "$msg" =~ ^psql:(stdin|.stdin.|-):([0-9]{1,10}):[[:space:]]+(ERROR|FATAL|PANIC):[[:space:]]+([A-Z0-9]{5}): ]]; then
+      line=${BASH_REMATCH[2]}
+      state=${BASH_REMATCH[4]}
+      case "$msg" in
+        *'role "'*'does not exist'*) reason=PERFIL_AUSENTE ;;
+        *'extension "'*'not available'*) reason=EXTENSAO_AUSENTE ;;
+        *'unrecognized configuration parameter'*) reason=CONFIGURACAO ;;
+        *'collation "'*) reason=ORDENACAO ;;
+        *'permission denied'*) reason=PERMISSAO ;;
+        *'No space left'*) reason=SEM_ESPACO ;;
+        *'syntax error'*) reason=SINTAXE ;;
+        *) reason=ERRO_SQL ;;
+      esac
+      break
+    fi
+    case "$msg" in
+      *'custom-format'*) reason=FORMATO_PG_RESTORE ;;
+      *'invalid command'*) reason=COMANDO_PSQL ;;
+      *'connection '*|*'connect to server'*) reason=CONEXAO_LOCAL ;;
+    esac
+  done <"$d/restore"
+  if [[ ${codes[1]} == 0 ]]; then reason=DESCOMPRESSAO; fi
+  fail "SQL_INCOMPLETO motivo=$reason SQLSTATE=$state linha=$line psql=${codes[1]}"
+fi
 result=$(query "BEGIN READ ONLY;
  SELECT 'OK' WHERE
  EXISTS(SELECT FROM public.monitored_works WHERE id=1 AND platform='toomics')
