@@ -48,8 +48,12 @@ stream_dump(){
   if [[ -z ${LOCAL_COLLATE_LINE:-} ]]; then
     gzip -dc <"$selected"
   else
-    [[ $LOCAL_COLLATE_LINE =~ ^[1-9][0-9]{0,8}$ ]] || return 1
-    gzip -dc <"$selected" | sed -E "${LOCAL_COLLATE_LINE}{ /^CREATE DATABASE /s/ (LOCALE|LC_COLLATE|LC_CTYPE) = '[A-Za-z0-9_.@-]+'/ \\1 = 'C'/g; }"
+    local rule='' n
+    for n in $LOCAL_COLLATE_LINE; do
+      [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+      rule+="${n}{ /^CREATE DATABASE /s/ (LOCALE|LC_COLLATE|LC_CTYPE) = '[A-Za-z0-9_.@-]+'/ \\1 = 'C'/g; };"
+    done
+    gzip -dc <"$selected" | sed -E "$rule"
   fi
 }
 if ! stream_dump 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f - >/dev/null 2>"$d/restore"; then
@@ -108,13 +112,18 @@ if ! stream_dump 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOSITY=verbos
       fi
       (( n >= line )) && break
     done < <(gzip -dc <"$selected" 2>/dev/null)
-    if [[ $op == CREATE_DATABASE && $location == "$line" && -z ${LOCAL_COLLATE_LINE:-} ]]; then
+    if [[ $op == CREATE_DATABASE && $location == "$line" ]]; then
       case "$msg" in
         *'invalid LC_COLLATE locale name'*|*'invalid LC_CTYPE locale name'*|*'invalid locale name'*)
-          echo 'IDIOMA_INDISPONIVEL — reiniciando o teste local com ordenação C.'
+          prior=${LOCAL_COLLATE_LINE:-}
+          [[ "$line" =~ ^[1-9][0-9]{0,8}$ ]] || fail 'LINHA_INVALIDA'
+          [[ -z "$prior" || $line -gt ${prior##* } ]] || fail "IDIOMA_NAO_ADAPTADO linha=$line"
+          read -ra previous <<<"$prior"
+          (( ${#previous[@]} < 12 )) || fail 'LIMITE_ADAPTACOES'
+          echo "IDIOMA_INDISPONIVEL linha=$line — reiniciando o teste local com ordenação C."
           cleanup
           trap - EXIT
-          export LOCAL_COLLATE_LINE="$line"
+          export LOCAL_COLLATE_LINE="${prior:+$prior }$line"
           exec bash "$0" "$selected"
           ;;
       esac
