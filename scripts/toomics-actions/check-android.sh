@@ -43,7 +43,16 @@ export LC_ALL=C
 version=$(query "SELECT current_setting('server_version_num')::int/10000")
 [[ $version =~ ^[0-9]{1,3}$ ]] || fail 'VERSAO_INDISPONIVEL'
 echo "PostgreSQL local $version"
-if ! gzip -dc <"$selected" 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f - >/dev/null 2>"$d/restore"; then
+# Adapt only the failing CREATE DATABASE in the disposable replay, never the archive.
+stream_dump(){
+  if [[ -z ${LOCAL_COLLATE_LINE:-} ]]; then
+    gzip -dc <"$selected"
+  else
+    [[ $LOCAL_COLLATE_LINE =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+    gzip -dc <"$selected" | sed -E "${LOCAL_COLLATE_LINE}{ /^CREATE DATABASE /s/ (LOCALE|LC_COLLATE|LC_CTYPE) = '[A-Za-z0-9_.@-]+'/ \\1 = 'C'/g; }"
+  fi
+}
+if ! stream_dump 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f - >/dev/null 2>"$d/restore"; then
   codes=("${PIPESTATUS[@]}")
   reason=INDEFINIDO
   state=NA
@@ -99,20 +108,51 @@ if ! gzip -dc <"$selected" 2>"$d/gzip" | psql -X -w -v ON_ERROR_STOP=1 -v VERBOS
       fi
       (( n >= line )) && break
     done < <(gzip -dc <"$selected" 2>/dev/null)
+    if [[ $op == CREATE_DATABASE && $location == "$line" && -z ${LOCAL_COLLATE_LINE:-} ]]; then
+      case "$msg" in
+        *'invalid LC_COLLATE locale name'*|*'invalid LC_CTYPE locale name'*|*'invalid locale name'*)
+          echo 'IDIOMA_INDISPONIVEL — reiniciando o teste local com ordenação C.'
+          cleanup
+          trap - EXIT
+          export LOCAL_COLLATE_LINE="$line"
+          exec bash "$0" "$selected"
+          ;;
+      esac
+    fi
     echo "Indicio=${op//[[:space:]]/_} inicio=$location"
   fi
   if [[ ${codes[1]} == 0 ]]; then reason=DESCOMPRESSAO; fi
   fail "SQL_INCOMPLETO motivo=$reason SQLSTATE=$state linha=$line psql=${codes[1]}"
 fi
-result=$(query "BEGIN READ ONLY;
+# A cluster dump can create databases and switch connections with psql.
+names=$(query "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate
+  AND datname ~ '^[a-zA-Z0-9_.-]+$' ORDER BY oid") || fail 'CATALOGO_INDISPONIVEL'
+matches=0
+found=0
+while IFS= read -r dbname; do
+  [[ $dbname =~ ^[a-zA-Z0-9_.-]+$ ]] || continue
+  export PGDATABASE="$dbname"
+  tables=$(query "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname='public'
+    AND tablename IN ('monitored_works','monitor_history','detected_chapters','monitor_config')") || fail 'CATALOGO_INDISPONIVEL'
+  [[ $tables == 4 ]] || continue
+  ((++found))
+  result=$(query "BEGIN READ ONLY;
  SELECT 'OK' WHERE
  EXISTS(SELECT FROM public.monitored_works WHERE id=1 AND platform='toomics')
  AND EXISTS(SELECT FROM public.monitor_history WHERE work_id=1)
  AND EXISTS(SELECT FROM public.detected_chapters WHERE work_id=1)
  AND EXISTS(SELECT FROM public.monitor_config WHERE id=1);
  ROLLBACK;") || fail 'ESTRUTURA_INCOMPLETA'
-[[ "$result" == OK ]] || fail 'HISTORICO_INCOMPLETO'
+  if [[ "$result" == OK ]]; then ((++matches)); fi
+done <<<"$names"
+(( found > 0 )) || fail 'ESTRUTURA_INCOMPLETA'
+(( matches > 0 )) || fail 'HISTORICO_INCOMPLETO'
+(( matches == 1 )) || fail 'MULTIPLOS_BANCOS'
 version=$(query "SELECT current_setting('server_version_num')::int/10000")
 cleanup
 trap - EXIT
+if [[ -n ${LOCAL_COLLATE_LINE:-} ]]; then
+  echo "PARCIAL PostgreSQL $version — histórico encontrado com ordenação adaptada. Restauração exata pendente."
+  exit 2
+fi
 echo "PASS PostgreSQL $version — restauração, obra, configuração e histórico verificados. Banco de teste removido."
