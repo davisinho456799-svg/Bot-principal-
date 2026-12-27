@@ -1,0 +1,53 @@
+name: Verificar configuração Toomics sem consultar o site
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+jobs:
+  audit:
+    if: github.repository == 'davisinho456799-svg/Bot-principal-' && github.ref == 'refs/heads/bot' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '51253136132'
+          name: toomics-state-51253136132
+          path: ${{ runner.temp }}/audit
+      - name: Conferir política sem alterar autorizações
+        env:
+          READER: ${{ secrets.TOOMICS_POLICY_READER }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          try {
+            const state=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/audit/state.json','utf8'))
+            const token=process.env.READER
+            delete process.env.READER
+            if(!token || state.runId!=='51253136132'||state.toonId!=='7189'||state.sha!=='bf850b3e5db203e8886852d3acebddfd2148487e') throw Error()
+            const response=await fetch('https://api.github.com/repos/davisinho456799-svg/Bot-principal-/actions/variables?per_page=100',{
+              headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)})
+            if(!response.ok)throw Error()
+            const {variables,total_count}=await response.json()
+            if(!Array.isArray(variables)||variables.length!==total_count)throw Error()
+            const get=name=>variables.find(v=>v.name==='TOOMICS_'+name)?.value||''
+            const hours=Number(get('INTERVAL_HOURS')||3)
+            const now=Date.now()
+            const intervalValid=Number.isInteger(hours)&&hours>=3&&hours<=72
+            const checks={
+              reader:true, intervalValid,
+              intervalElapsed:intervalValid&&state.lastQuery+hours*3600000<=now&&state.nextAllowed<=now,
+              retryElapsed:state.retryAt===null||state.retryAt<=now,
+              requiresReview:state.requiresReview===true,
+              reviewMatches:get('REVIEWED_RUN')===state.runId,
+              pauseClear:!get('PAUSE_UNTIL')||Date.parse(get('PAUSE_UNTIL'))<=now,
+              approvalCurrent:Date.parse(get('CLEAR_UNTIL'))>now,
+              shaMatches:get('APPROVED_SHA')==='ed4e6cc867338920cacc466ef5cca0fbb9e4ad0c',
+              baselinePresent:/^[0-9]+([.][0-9]+)?$/.test(get('LAST_CHAPTER')),
+              exportEnabled:get('EXPORT_RESULTS')==='true',
+              periodicFlag:get('PERIODIC')==='true'
+            }
+            console.log('POLICY_CHECK',JSON.stringify(checks))
+          } catch { console.log('POLICY_CHECK_UNAVAILABLE');process.exitCode=1 }
+          JS
