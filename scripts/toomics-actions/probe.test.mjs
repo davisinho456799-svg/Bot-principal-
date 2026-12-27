@@ -413,3 +413,24 @@ test("outer card preserves ordered thumbnails and rejects conflicting slots", as
   assert.equal(mixed.result,"inconclusive");
   assert.equal(mixed.payload,undefined);
 });
+
+for (const [name, baseline, secretBaseline, accepted] of [
+  ["secret only", "", "122.00", true],
+  ["variable only", "122", "", true],
+  ["compatible historical key", "122.0", "toomics|someone stop her|122", true],
+  ["conflict", "122", "122.5", false],
+  ["invalid variable", "invalid", "122", false],
+  ["invalid secret", "122", "other|122", false],
+  ["missing for export", "", "", false],
+]) test("export baseline: " + name, async () => {
+  let calls = 0;
+  const result = await probe({
+    baseline, secretBaseline, requireBaseline: true,
+    request: async () => { calls++; return new Response(card("123"), {headers:{"content-type":"text/html"}}); },
+    launch: async () => ({newContext: opts => browser.newContext(opts), close: async () => {}}),
+  });
+  assert.equal(calls, accepted ? 1 : 0);
+  if (accepted) assert.deepEqual(result.payload.chapters.map(c=>c.chapter), ["123"]);
+  else assert.equal(result.reason, "history_identity");
+  assert.doesNotMatch(JSON.stringify(summary(result)), /122|other\|/);
+});

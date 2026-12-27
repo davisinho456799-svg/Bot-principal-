@@ -66,6 +66,7 @@ jobs:
           APPROVED_RUN: ${{ steps.policy.outputs.approved_run }}
           PREVIOUS: ${{ steps.history.outputs.previous }}
           TOOMICS_LAST_CHAPTER: ${{ vars.TOOMICS_LAST_CHAPTER }}
+          CHAPTER_SECRET: ${{ secrets.TOOMICS_LAST_CHAPTER }}
           EXPORT_RESULTS: ${{ vars.TOOMICS_EXPORT_RESULTS }}
         run: node scripts/toomics-actions/run.mjs
       - name: Sem consulta externa

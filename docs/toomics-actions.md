@@ -65,3 +65,14 @@ Formulários ocultos explicitamente e templates inativos podem coexistir com a l
 A exportação exige `TOOMICS_EXPORT_RESULTS=true`, linha de base válida e entre 1 e 10 candidatos. Só habilite após verificar autorização para divulgar os endereços públicos das miniaturas. O repositório é público. A assinatura comprova autoria e integridade, sem oferecer confidencialidade. A etapa de assinatura usa exclusivamente o segredo Ed25519 `TOOMICS_SIGNING_PRIVATE_KEY`. O arquivo `result.json` fica no artefato `toomics-result-<run_id>` por sete dias, separado do estado de pausas. Sem candidatos, o diagnóstico válido pode terminar sem esse artefato.
 
 O consumidor na Discloud deve validar repositório, branch, workflow, SHA, execução, tentativa, prazo de 24 horas, assinatura e cadastro da obra. A entrega permanece desligada até validar o acesso sem sessão, as reservas, a reconciliação e a ausência de outro monitor ativo. Não há endpoint público.
+
+### Referência do último capítulo
+
+O passo de consulta lê TOOMICS_LAST_CHAPTER de Variables e de Secrets do repositório.
+Se ambos estiverem preenchidos, devem identificar o mesmo capítulo da obra 7189.
+Qualquer valor inválido ou conflito interrompe o processamento antes da requisição.
+A exportação exige ao menos uma referência válida. Sem exportação ainda é possível
+diagnosticar uma listagem sem referência, sem classificar o acervo como novo.
+O diagnóstico de política em bot verifica somente a variável numérica. Um resultado
+baselinePresent=false não determina se existe segredo ou chave histórica utilizável.
+O segredo não autoriza a consulta e não substitui o histórico PostgreSQL.

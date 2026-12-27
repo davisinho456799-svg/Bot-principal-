@@ -2,6 +2,8 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { singleRequest, githubReader, loadState, nextState } from "./gate.mjs";
 
 const env = process.env;
+const secretBaseline = env.CHAPTER_SECRET;
+delete env.CHAPTER_SECRET;
 const read = githubReader(env, env.GH_TOKEN);
 const policy = githubReader(env, env.TOOMICS_POLICY_READER);
 delete env.GH_TOKEN;
@@ -13,7 +15,7 @@ try {
   const { probe, summary } = await import("./probe.mjs");
   const state = loadState(env);
   const lock = singleRequest(env, read, policy, state, fetch);
-  const listing = await probe({baseline: env.TOOMICS_LAST_CHAPTER, request: lock.request});
+  const listing = await probe({baseline: env.TOOMICS_LAST_CHAPTER, secretBaseline, requireBaseline: env.EXPORT_RESULTS === "true", request: lock.request});
   const report = summary(listing);
   if (lock.started === null) {
     appendFileSync(env.GITHUB_OUTPUT, "not_sent=true\n");

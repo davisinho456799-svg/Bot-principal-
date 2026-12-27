@@ -171,11 +171,17 @@ export async function inspect(html, browser) {
   } finally { await context.close(); }
 }
 
-export async function probe({ baseline, request, inspectHtml = inspect, launch = () =>
+export async function probe({ baseline, secretBaseline, requireBaseline = false, request, inspectHtml = inspect, launch = () =>
   chromium.launch({ executablePath: process.env.CHROME_PATH }) } = {}) {
   if (!isMonitorPlatformEnabled("toomics")) return { result: "paused" };
-  const previous = baselineNumber(baseline);
-  if (previous === undefined) return { result: "inconclusive", reason: "history_identity" };
+  const configured = baselineNumber(baseline);
+  const saved = baselineNumber(secretBaseline);
+  const previous = configured ?? saved;
+  if (configured === undefined || saved === undefined ||
+      (configured !== null && saved !== null && configured !== saved) ||
+      (requireBaseline && previous === null)) {
+    return { result: "inconclusive", reason: "history_identity" };
+  }
   let status, retryAt = null;
   let response;
   let browser;
