@@ -26,10 +26,10 @@ async function existing(db,id,numbers){
     THEN trim(chapter_number)::numeric=ANY($2::numeric[]) ELSE true END LIMIT 1`,[id,numbers])).rowCount
 }
 
-async function eligible(db,p,channel){
+async function eligible(db,p,channel,lock=true){
   const work=await db.query(`SELECT w.id FROM monitored_works w JOIN monitor_config c ON c.id=1
     WHERE w.id=$1 AND w.title=$2 AND w.platform='toomics' AND w.listing_url=$3 AND w.active
-    AND w.last_status NOT LIKE 'Link atualizado%' AND w.last_status NOT LIKE 'Check failed:%' AND c.discord_channel_id=$4 FOR UPDATE OF w,c`,
+    AND w.last_status NOT LIKE 'Link atualizado%' AND w.last_status NOT LIKE 'Check failed:%' AND c.discord_channel_id=$4 ${lock?'FOR UPDATE OF w,c':''}`,
     [p.id,p.title,p.listingUrl,channel])
   if(work.rowCount!==1)return null
   const {rows}=await db.query(`SELECT chapter_number FROM detected_chapters WHERE work_id=$1
@@ -113,36 +113,7 @@ export function deliveries({pool,channel,bot,sharp,loadImages,send,find}){
     const first=rows[0]
     let png
     try {
-        const parts=[]
-        const paired=rows.every(row=>row.images.length>=2)
-        for(const row of rows){
-          const previews=[]
-          for(const url of paired?row.images.slice(-2):row.images){
-            if(!imageURL(url))throw Error()
-            const data=await loadImages(url)
-            if(!Buffer.isBuffer(data)||data.length>3000000)throw Error()
-            const img=sharp(data,{limitInputPixels:8000000})
-
-            if(!['png','jpeg','webp','heif'].includes((await img.metadata()).format))throw Error()
-            previews.push(paired?await img.png().toBuffer():await img.resize(240,140,{fit:'contain'}).png().toBuffer())
-          }
-          if(paired){
-            const chapter={number:String(+row.chapter_number),thumbnailUrl:row.images[0]}
-            parts.push({chapter,data:await renderToptoonPairCard(chapter,previews)})
-            continue
-          }
-          const data=previews.length===1?previews[0]:await sharp({create:{width:240*previews.length,height:140,channels:3,background:'#202122'}})
-            .composite(previews.map((input,i)=>({input,top:0,left:i*240}))).png().toBuffer()
-          parts.push({chapter:{number:String(+row.chapter_number),thumbnailUrl:row.images[0]},data})
-        }
-        if(paired){
-          const width=1024, rowHeight=TOPTOON_PAIR_LAYOUT.minCardHeight
-          const header=Buffer.from(buildReleaseBannerSvg(width,first.title,parts.map(p=>p.chapter.number),'light'))
-          png=await sharp({create:{width,height:RELEASE_BANNER_HEIGHT+rowHeight*parts.length,channels:3,background:'#202122'}})
-            .composite([{input:header,top:0,left:0},...parts.map((p,i)=>({input:p.data,left:0,top:RELEASE_BANNER_HEIGHT+i*rowHeight}))]).png().toBuffer()
-        }else png=await renderMonitorStrip(sharp,first.title,parts)
-
-      if(png.length>8000000)throw Error()
+      png=await renderBatch(rows,sharp,loadImages)
     }catch(error){
       const state=error?.refusal||attempt>=3?'REVIEW_REQUIRED':'FAILED'
       await pool.query(`UPDATE ${table} SET status=$2,updated_at=now() WHERE batch_id=$1 AND status='PROCESSING' AND attempts=$3`,[id,state,attempt])
@@ -204,4 +175,50 @@ export function deliveries({pool,channel,bot,sharp,loadImages,send,find}){
     return deliver(id,p)
   }
   return {processSigned,recoverReceipt}
+}
+
+async function renderBatch(rows,sharp,loadImages){
+  const first=rows[0]
+  let png
+  const parts=[]
+  const paired=rows.every(row=>row.images.length>=2)
+  for(const row of rows){
+    const previews=[]
+    for(const url of paired?row.images.slice(-2):row.images){
+      if(!imageURL(url))throw Error()
+      const data=await loadImages(url)
+      if(!Buffer.isBuffer(data)||data.length>3000000)throw Error()
+      const img=sharp(data,{limitInputPixels:8000000})
+      if(!['png','jpeg','webp','heif'].includes((await img.metadata()).format))throw Error()
+      previews.push(paired?await img.png().toBuffer():await img.resize(240,140,{fit:'contain'}).png().toBuffer())
+    }
+    if(paired){
+      const chapter={number:String(+row.chapter_number),thumbnailUrl:row.images[0]}
+      parts.push({chapter,data:await renderToptoonPairCard(chapter,previews)})
+      continue
+    }
+    const data=previews.length===1?previews[0]:await sharp({create:{width:240*previews.length,height:140,channels:3,background:'#202122'}})
+      .composite(previews.map((input,i)=>({input,top:0,left:i*240}))).png().toBuffer()
+    parts.push({chapter:{number:String(+row.chapter_number),thumbnailUrl:row.images[0]},data})
+  }
+  if(paired){
+    const width=1024, rowHeight=TOPTOON_PAIR_LAYOUT.minCardHeight
+    const header=Buffer.from(buildReleaseBannerSvg(width,first.title,parts.map(p=>p.chapter.number),'light'))
+    png=await sharp({create:{width,height:RELEASE_BANNER_HEIGHT+rowHeight*parts.length,channels:3,background:'#202122'}})
+      .composite([{input:header,top:0,left:0},...parts.map((p,i)=>({input:p.data,left:0,top:RELEASE_BANNER_HEIGHT+i*rowHeight}))]).png().toBuffer()
+  }else png=await renderMonitorStrip(sharp,first.title,parts)
+  if(png.length>8000000)throw Error()
+  return png
+}
+
+// No delivery ledger, write transaction or Discord client required.
+export async function previewBatch(db,p,channel,sharp,loadImages){
+  if(!valid(p)||!snowflake(channel))throw Error('invalid preview')
+  const highest=await eligible(db,p,channel,false)
+  if(highest===null||p.chapters.some(c=>isAbsurdChapterOutlier(c.chapter,highest)))throw Error('review')
+  const rows=p.chapters.filter(c=>+c.chapter>highest).map(c=>({
+    chapter_number:c.chapter,title:p.title,images:c.images
+  }))
+  if(!rows.length)return null
+  return renderBatch(rows,sharp,loadImages)
 }

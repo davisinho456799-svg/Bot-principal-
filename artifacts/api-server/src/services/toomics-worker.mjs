@@ -1,7 +1,7 @@
 import {guardedLookup,ListingHttpError} from './monitor-listing.ts'
 import {createPublicKey} from 'node:crypto'
 import {consumer,imageURL} from './toomics-artifact.mjs'
-import {deliveries} from './toomics-deliveries.mjs'
+import {deliveries,previewBatch} from './toomics-deliveries.mjs'
 import {loadMonitorDependency} from '../lib/monitor-dependencies.ts'
 
 export async function thumbnail(url,request,lease){
@@ -89,4 +89,20 @@ export async function watchDelivery(pool,logger,client,env=process.env,tick=star
     }
   }
   return next()
+}
+
+// The caller must already have deferred a private reply in the configured channel.
+export async function privateArtifactPreview(pool,work,channel,env=process.env,request=fetch,renderer){
+  if(env.TOOMICS_ARTIFACT_MODE!=='preview'||env.TOOMICS_RESULT_WORKFLOW!=='462898346'||
+     work.id!==1||work.platform!=='toomics'||typeof work.lastStatus!=='string'||
+     channel!==env.TOOMICS_DELIVERY_CHANNEL||!/^\d{17,20}$/.test(channel))throw Error('configuration')
+  return guardedLookup(work,async lease=>{
+    const key=createPublicKey(env.TOOMICS_SIGNING_PUBLIC_KEY)
+    const scan=consumer({request,token:env.GITHUB_ARTIFACT_TOKEN,workflow:462898346,
+      runId:Number(env.TOOMICS_RESULT_RUN),sha:env.TOOMICS_RESULT_SHA,key,
+      inspect:async payload=>previewBatch(pool,payload,channel,
+        renderer??(await loadMonitorDependency('sharp')).default,
+        url=>thumbnail(url,request,lease))})
+    return scan()
+  })
 }

@@ -807,6 +807,26 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
         await previewHistory(interaction, work, "consulta salva");
         return;
       }
+      if (process.env.TOOMICS_ARTIFACT_MODE === "preview" &&
+          interaction.options.getString("origem") === "privado" && work?.platform === "toomics") {
+        try {
+          const { privateArtifactPreview } = await import("./toomics-worker.mjs");
+          const { pool } = await import("@workspace/db");
+          const png = await privateArtifactPreview(pool, work, interaction.channelId);
+          await interaction.editReply({
+            allowedMentions: { parse: [] },
+            content: png ? "Prévia privada do monitor externo. Nenhum lançamento enviado."
+              : "O arquivo assinado não contém capítulos acima do histórico.",
+            files: png ? [{ attachment: png, name: "previa-privada.png" }] : [],
+          });
+        } catch {
+          await interaction.editReply({
+            content: "Prévia externa indisponível. Confira o canal, as pausas e a execução aprovada. Nenhum lançamento enviado.",
+            allowedMentions: { parse: [] },
+          });
+        }
+        return;
+      }
       const pair = interaction.options.getBoolean("duas_imagens") ?? false;
       const result = interaction.options.getString("origem") === "privado"
         ? await runTestNotification(updateProgress, work?.id, pair, true)

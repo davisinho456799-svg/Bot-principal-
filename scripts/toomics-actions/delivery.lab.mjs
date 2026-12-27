@@ -45,7 +45,7 @@ const zip=execFileSync('python3',['-B','-c','import sys,zipfile,io; b=io.BytesIO
 const run={id:456,path:'.github/workflows/toomics-public.yml',head_branch:'dev/toomics-actions',head_sha:sha,
  workflow_id:462898346,event:'workflow_dispatch',head_repository:{full_name:repo},created_at:new Date().toISOString(),status:'completed',conclusion:'success',run_attempt:1}
 const a={id:22,name:'toomics-result-456',size_in_bytes:zip.length,digest:'sha256:'+createHash('sha256').update(zip).digest('hex'),expired:false,workflow_run:{id:456,head_sha:sha}}
-import {startDelivery,thumbnail} from '../../artifacts/api-server/src/services/toomics-worker.mjs'
+import {startDelivery,thumbnail,privateArtifactPreview} from '../../artifacts/api-server/src/services/toomics-worker.mjs'
 import pg from 'pg'
 import fs from 'node:fs'
 import sharp from 'sharp'
@@ -120,11 +120,37 @@ await pool.query("UPDATE monitored_works SET last_status='Check failed: denied|r
 assert.equal(await go(),'review')
 assert.equal(images,0)
 await pool.query("UPDATE monitored_works SET last_status='ok'")
+const previewEnv={...env,TOOMICS_ARTIFACT_MODE:'preview'}
+const selected={platform:'toomics',id:1,lastStatus:'ok'}
+const reader=await pool.connect()
+let preview
+try{
+  await reader.query('BEGIN READ ONLY')
+  for(const [w,ch,e] of [[selected,channel,env],[selected,'100000000000000009',previewEnv],
+    [{...selected,id:2},channel,previewEnv],[{...selected,lastStatus:'Check failed: denied|retry=9999999999999'},channel,previewEnv]]){
+    let calls=0
+    await assert.rejects(privateArtifactPreview(reader,w,ch,e,async()=>{calls++;throw Error()},sharp))
+    assert.equal(calls,0)
+  }
+  preview=await privateArtifactPreview(reader,selected,channel,previewEnv,request,sharp)
+  assert.ok(Buffer.isBuffer(preview))
+  assert.equal(messages.length,0)
+  assert.equal(images,(pair?2:1)*(multi?3:1))
+  images=0
+}finally{
+  await reader.query('ROLLBACK')
+  reader.release()
+}
 await Promise.all([go(),go()])
 assert.equal(messages.length,1)
 assert.equal(images,(pair?2:1)*(multi?3:1))
 await startDelivery(pool,console,client,env,globalThis.fetch,sharp)
 assert.equal(await go(),'known')
+assert.deepEqual(preview,messages[0].attachments[0].attachment)
+const previous=images
+assert.equal(await privateArtifactPreview(pool,selected,channel,previewEnv,request,sharp),null)
+assert.equal(images,previous)
+console.log('PASS private read-only preview, identical bytes, permissions and already known')
 assert.equal(messages.length,1)
 assert.deepEqual(await query("SELECT chapter_number FROM monitor_history ORDER BY chapter_number"),[{chapter_number:'123.0'},{chapter_number:'136'},...(multi?[{chapter_number:'136.5'},{chapter_number:'137'}]:[])])
 await pool.end()
