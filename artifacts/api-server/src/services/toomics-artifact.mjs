@@ -80,52 +80,44 @@ export function consumer({request,token,workflow,sha,key,inspect,runId,follow=fa
   let active
   async function scan(){
 
-    for(let page=1;page<=10;page++){
-      const list=await json('/workflows/'+workflow+'/runs?per_page=100&page='+page)
-      check(Array.isArray(list.workflow_runs))
-      // Never fall back to a previous success after a refusal or incomplete run.
-      const latest=list.workflow_runs[0]
-      if(follow){
-        check(positive(latest?.id)&&latest.id>=runId)
-        if(['queued','in_progress','waiting','pending'].includes(latest.status))return 'waiting'
-      }
-      for(const r of follow?[latest]:list.workflow_runs){
-        if((!follow && r.id!==runId) || r.path!=='.github/workflows/toomics-public.yml' || r.status!=='completed'||r.conclusion!=='success'||r.run_attempt!==1||
-           r.head_branch!=='dev/toomics-actions'||r.head_sha!==sha||r.workflow_id!==workflow||
-           r.head_repository?.full_name!==repo||r.event!=='workflow_dispatch')continue
-        const c=context({run:r.id,workflow,sha,attempt:1})
-        const created=Date.parse(r.created_at)
-        check(Number.isFinite(created))
-        check(created<=Date.now()+60000 && created>=Date.now()-86400000)
-        const list=await json('/runs/'+r.id+'/artifacts?per_page=100')
-        check(list.total_count===list.artifacts.length)
-        const found=list.artifacts.filter(a=>a.name==='toomics-result-'+r.id)
-
-        if(follow && found.length===0)return 'empty'
-        const [a]=found
-        check(found.length===1&&positive(a.id)&&a.expired===false&&a.size_in_bytes>0&&a.size_in_bytes<=limit*2&&a.workflow_run?.id===r.id&&a.workflow_run.head_sha===sha)
-        const redir=await api('/artifacts/'+a.id+'/zip')
-        check(redir.status===302)
-        const url=new URL(redir.headers.get('location'))
-        check(url.protocol==='https:'&&!url.port&&!url.username&&!url.password&&
-          (url.hostname.endsWith('.blob.core.windows.net')||url.hostname.endsWith('.actions.githubusercontent.com')))
-        const res=await request(url.href,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(15000)})
-        check(res.status===200)
-        const bytes=await bounded(res,limit*2)
-        check(bytes.length===a.size_in_bytes&&a.digest==='sha256:'+hash(bytes))
-        const m=open(unpack(bytes),c,key)
-        check(m.issued>=created-60000)
-        if(follow){
-          const head=await json('/workflows/'+workflow+'/runs?per_page=1')
-          const current=head.workflow_runs?.[0]
-          check(current?.id===r.id&&current.head_sha===sha&&current.run_attempt===1&&
-            current.status==='completed'&&current.conclusion==='success')
-        }
-        return inspect(m.payload,m.id,m.issued)
-      }
-      if(follow||list.workflow_runs.length<100)break
+    // A pin restricts the latest run. Never search past a refusal.
+    const latest=async()=>{
+      const {workflow_runs:runs}=await json('/workflows/'+workflow+'/runs?per_page=1')
+      check(Array.isArray(runs)&&positive(runs[0]?.id))
+      return runs[0]
     }
-    throw Error('Histórico incompleto')
+    const approved=r=>r.path==='.github/workflows/toomics-public.yml'&&
+      r.status==='completed'&&r.conclusion==='success'&&r.run_attempt===1&&
+      r.head_branch==='dev/toomics-actions'&&r.head_sha===sha&&r.workflow_id===workflow&&
+      r.head_repository?.full_name===repo&&r.event==='workflow_dispatch'
+    const r=await latest()
+    check(follow?r.id>=runId:r.id===runId)
+    if(follow&&['queued','in_progress','waiting','pending'].includes(r.status))return 'waiting'
+    check(approved(r))
+    const c=context({run:r.id,workflow,sha,attempt:1})
+    const created=Date.parse(r.created_at)
+    check(Number.isFinite(created))
+    check(created<=Date.now()+60000 && created>=Date.now()-86400000)
+    const list=await json('/runs/'+r.id+'/artifacts?per_page=100')
+    check(list.total_count===list.artifacts.length)
+    const found=list.artifacts.filter(a=>a.name==='toomics-result-'+r.id)
+    if(follow && found.length===0)return 'empty'
+    const [a]=found
+    check(found.length===1&&positive(a.id)&&a.expired===false&&a.size_in_bytes>0&&a.size_in_bytes<=limit*2&&a.workflow_run?.id===r.id&&a.workflow_run.head_sha===sha)
+    const redir=await api('/artifacts/'+a.id+'/zip')
+    check(redir.status===302)
+    const url=new URL(redir.headers.get('location'))
+    check(url.protocol==='https:'&&!url.port&&!url.username&&!url.password&&
+      (url.hostname.endsWith('.blob.core.windows.net')||url.hostname.endsWith('.actions.githubusercontent.com')))
+    const res=await request(url.href,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(15000)})
+    check(res.status===200)
+    const bytes=await bounded(res,limit*2)
+    check(bytes.length===a.size_in_bytes&&a.digest==='sha256:'+hash(bytes))
+    const m=open(unpack(bytes),c,key)
+    check(m.issued>=created-60000)
+    const current=await latest()
+    check(current.id===r.id&&approved(current)&&current.created_at===r.created_at)
+    return inspect(m.payload,m.id,m.issued)
   }
   return ()=>active??=scan().finally(()=>{active=undefined})
 }

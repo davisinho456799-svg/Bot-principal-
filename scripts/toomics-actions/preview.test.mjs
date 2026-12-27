@@ -42,8 +42,8 @@ test('off by default',async()=>assert.equal((await trial({config:{TOOMICS_ARTIFA
 test('signed result, single read, no credentials on storage',async()=>{
  const {counts,calls,sql}=await trial()
  assert.deepEqual(counts,{received:3,aboveHistory:1})
- assert.equal(calls.length,4)
- assert.equal(calls.at(-1)[1].headers,undefined)
+ assert.equal(calls.length,5)
+ assert.equal(calls.at(-2)[1].headers,undefined)
  assert.equal(sql.length,1)
  assert.doesNotMatch(sql[0].text,/insert|update|delete/i)
 })
@@ -61,7 +61,7 @@ for(const fault of ['api-denied','storage-denied','storage-down','timeout','trun
   const t=await trial({fault})
   assert.equal(t.counts,undefined)
   assert.equal(t.sql.length,fault==='db'?1:0)
-  assert.equal(t.calls.length,fault==='api-denied'?1:4)
+  assert.equal(t.calls.length,fault==='api-denied'?1:fault==='db'?5:4)
   assert.equal(t.logs.length,1)
   assert.match(t.logs[0],/inconclusivo/)
   if(t.calls.length===4){
@@ -109,4 +109,21 @@ for(const [name,change,expected] of [
  if(expected)assert.equal(await scan(),expected)
  else await assert.rejects(scan())
  assert.equal(accepted,name==='signed latest'?1:0)
+})
+
+for(const phase of ['before','during','rerun','changed branch'])test('pinned run refuses superseded results '+phase,async()=>{
+  let reads=0, downloads=0, accepted=false
+  const request=async url=>{
+    if(url.endsWith('/zip'))return new Response(null,{status:302,headers:{location:'https://x.blob.core.windows.net/a'}})
+    if(url.endsWith('/a')){downloads++;return new Response(zip)}
+    if(url.includes('/artifacts?'))return Response.json({total_count:1,artifacts:[a]})
+    reads++
+    const update=phase==='rerun'?{run_attempt:2}:phase==='changed branch'?{head_branch:'bot'}:{id:457,conclusion:'failure'}
+    return Response.json({workflow_runs:reads===1&&phase!=='before'?[run]:[{...run,...update},run]})
+  }
+  const scan=consumer({request,token:'example',workflow:123,sha,key:publicKey,runId:456,
+    inspect:()=>{accepted=true}})
+  await assert.rejects(scan())
+  assert.equal(downloads,phase==='before'?0:1)
+  assert.equal(accepted,false)
 })
