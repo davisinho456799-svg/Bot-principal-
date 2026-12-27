@@ -53,8 +53,8 @@ export function waitingForRetry(status: string, now = Date.now()) {
 // Manual previews must not write to release history or change the automatic schedule.
 export class ListingPausedError extends Error {
   readonly reason: "paused" | "busy" | "ignored";
-  constructor(reason: "paused" | "busy" | "ignored" = "paused") {
-    super(reason === "busy" ? "Consulta em andamento" : reason === "ignored" ?
+  constructor(reason: "paused" | "busy" | "ignored" = "paused", external = false) {
+    super(external ? "Consulta local pausada enquanto o monitor externo está selecionado" : reason === "busy" ? "Consulta em andamento" : reason === "ignored" ?
       "Consulta ignorada por indisponibilidade do armazenamento" : "Consulta em pausa após falha anterior");
     this.reason = reason;
   }
@@ -95,6 +95,14 @@ export class LookupLease {
 }
 
 export async function acquireLookup(work: LookupWork) {
+  const mode = process.env.TOOMICS_ARTIFACT_MODE;
+  if (work.platform === "toomics" && work.id === 1 && (mode === "preview" || mode === "deliver")) {
+    throw new ListingPausedError("paused", true);
+  }
+  return acquireLease(work);
+}
+
+async function acquireLease(work: LookupWork) {
   if (work.platform !== "toomics") return;
   if (occupied) throw new ListingPausedError("busy");
   if (waitingForRetry(work.lastStatus)) throw new ListingPausedError();
@@ -115,7 +123,16 @@ export async function acquireLookup(work: LookupWork) {
 
 export async function guardedLookup<T>(work: LookupWork, run: (lease?: LookupLease) => Promise<T>): Promise<T> {
   if (work.platform !== "toomics") return run();
-  const lease = await acquireLookup(work);
+  return withLease(await acquireLookup(work), run);
+}
+
+// Only the signed result consumer may use this path. Retain the same lock and HTTP pauses.
+export async function guardedArtifactLookup<T>(work: LookupWork, run: (lease?: LookupLease) => Promise<T>): Promise<T> {
+  if (work.platform !== "toomics" || work.id !== 1) throw new ListingPausedError();
+  return withLease(await acquireLease(work), run);
+}
+
+async function withLease<T>(lease: LookupLease | undefined, run: (lease?: LookupLease) => Promise<T>): Promise<T> {
   try {
     const result = await run(lease);
     lease?.check();

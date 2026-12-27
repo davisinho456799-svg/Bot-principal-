@@ -1,4 +1,4 @@
-import {guardedLookup,ListingHttpError} from './monitor-listing.ts'
+import {guardedArtifactLookup,ListingHttpError} from './monitor-listing.ts'
 import {createPublicKey} from 'node:crypto'
 import {consumer,imageURL} from './toomics-artifact.mjs'
 import {deliveries,previewBatch} from './toomics-deliveries.mjs'
@@ -57,7 +57,7 @@ export async function startDelivery(pool,logger,client,env=process.env,request=f
       }})
     const scan=consumer({request,token:env.GITHUB_ARTIFACT_TOKEN,workflow:462898346,
       runId:Number(env.TOOMICS_RESULT_RUN),sha,key,follow:env.TOOMICS_FOLLOW_SIGNED==="true",
-      inspect:(payload,id)=>guardedLookup({platform:'toomics',id:payload.id,lastStatus:''},async guard=>{
+      inspect:(payload,id)=>guardedArtifactLookup({platform:'toomics',id:payload.id,lastStatus:''},async guard=>{
         lease=guard
         return processSigned(payload,id)
       })})
@@ -96,7 +96,7 @@ export async function privateArtifactPreview(pool,work,channel,env=process.env,r
   if(env.TOOMICS_ARTIFACT_MODE!=='preview'||env.TOOMICS_RESULT_WORKFLOW!=='462898346'||
      work.id!==1||work.platform!=='toomics'||typeof work.lastStatus!=='string'||
      channel!==env.TOOMICS_DELIVERY_CHANNEL||!/^\d{17,20}$/.test(channel))throw Error('configuration')
-  return guardedLookup(work,async lease=>{
+  return guardedArtifactLookup(work,async lease=>{
     const key=createPublicKey(env.TOOMICS_SIGNING_PUBLIC_KEY)
     const scan=consumer({request,token:env.GITHUB_ARTIFACT_TOKEN,workflow:462898346,
       runId:Number(env.TOOMICS_RESULT_RUN),sha:env.TOOMICS_RESULT_SHA,key,
