@@ -1,3 +1,6 @@
+import {renderToptoonPairCard} from './toptoon-pair-render.ts'
+import {buildReleaseBannerSvg,RELEASE_BANNER_HEIGHT} from './release-banner.ts'
+import {TOPTOON_PAIR_LAYOUT} from './toptoon-pair-layout.ts'
 import {renderMonitorStrip} from './render-monitor-strip.ts'
 import {isAbsurdChapterOutlier} from './monitor-chapter-guard.ts'
 import {valid,imageURL} from './toomics-artifact.mjs'
@@ -111,22 +114,33 @@ export function deliveries({pool,channel,bot,sharp,loadImages,send,find}){
     let png
     try {
         const parts=[]
+        const paired=rows.every(row=>row.images.length>=2)
         for(const row of rows){
           const previews=[]
-          for(const url of row.images){
+          for(const url of paired?row.images.slice(-2):row.images){
             if(!imageURL(url))throw Error()
             const data=await loadImages(url)
             if(!Buffer.isBuffer(data)||data.length>3000000)throw Error()
             const img=sharp(data,{limitInputPixels:8000000})
 
             if(!['png','jpeg','webp','heif'].includes((await img.metadata()).format))throw Error()
-            previews.push(await img.resize(240,140,{fit:'contain'}).png().toBuffer())
+            previews.push(paired?await img.png().toBuffer():await img.resize(240,140,{fit:'contain'}).png().toBuffer())
+          }
+          if(paired){
+            const chapter={number:String(+row.chapter_number),thumbnailUrl:row.images[0]}
+            parts.push({chapter,data:await renderToptoonPairCard(chapter,previews)})
+            continue
           }
           const data=previews.length===1?previews[0]:await sharp({create:{width:240*previews.length,height:140,channels:3,background:'#202122'}})
             .composite(previews.map((input,i)=>({input,top:0,left:i*240}))).png().toBuffer()
           parts.push({chapter:{number:String(+row.chapter_number),thumbnailUrl:row.images[0]},data})
         }
-        png=await renderMonitorStrip(sharp,first.title,parts)
+        if(paired){
+          const width=1024, rowHeight=TOPTOON_PAIR_LAYOUT.minCardHeight
+          const header=Buffer.from(buildReleaseBannerSvg(width,first.title,parts.map(p=>p.chapter.number),'light'))
+          png=await sharp({create:{width,height:RELEASE_BANNER_HEIGHT+rowHeight*parts.length,channels:3,background:'#202122'}})
+            .composite([{input:header,top:0,left:0},...parts.map((p,i)=>({input:p.data,left:0,top:RELEASE_BANNER_HEIGHT+i*rowHeight}))]).png().toBuffer()
+        }else png=await renderMonitorStrip(sharp,first.title,parts)
 
       if(png.length>8000000)throw Error()
     }catch(error){

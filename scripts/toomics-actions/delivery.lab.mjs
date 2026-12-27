@@ -9,9 +9,10 @@ const {privateKey,publicKey}=generateKeyPairSync('ed25519')
 const repo='davisinho456799-svg/Bot-principal-',sha='a'.repeat(40)
 const env={TOOMICS_ARTIFACT_MODE:'deliver',TOOMICS_RESULT_WORKFLOW:'462898346',TOOMICS_RESULT_RUN:'456',
  TOOMICS_RESULT_SHA:sha,TOOMICS_SIGNING_PUBLIC_KEY:publicKey.export({type:'spki',format:'pem'}),GITHUB_ARTIFACT_TOKEN:'example'}
+const pair=Number(process.env.LAB_PAIR||0)
 const multi=process.env.LAB_MULTI==='1'
 const fixture={platform:'toomics',id:1,toonId:'7189',title:'Someone Stop Her!',listingUrl:'https://www.toomics.com/uplmscg/episode/toon/7189',
- chapters:['123','135.5','136',...(multi?['136.5','137']:[])].map((chapter,i)=>({chapter,key:'toomics|someone stop her|'+chapter,episode:String(i+1),images:['https://thumb.toomics.com/'+chapter+'.jpg']}))}
+ chapters:['123','135.5','136',...(multi?['136.5','137']:[])].map((chapter,i)=>({chapter,key:'toomics|someone stop her|'+chapter,episode:String(i+1),images:pair?['main','left','right'].slice(-pair).map(side=>'https://thumb.toomics.com/'+side+'/'+chapter+'.jpg'):['https://thumb.toomics.com/'+chapter+'.jpg']}))}
 // Optional contract check against a trusted local checkout of dev/toomics-actions.
 async function parsedFixture(root){
   const {pathToFileURL}=await import('node:url')
@@ -19,7 +20,9 @@ async function parsedFixture(root){
   const entry=file=>pathToFileURL(resolve(root,'scripts/toomics-actions',file)).href
   const {probe}=await import(entry('probe.mjs'))
   const {select,signedResult:sign}=await import(entry('result.mjs'))
-  const card=n=>`<li class="eps__li"><a href="/webtoon/detail/code/${Number(n)*10000}/ep/${n}/toon/7189"><img data-src="https://thumb.toomics.com/${Number(n)}.jpg"><div class="ep__episode">${n}</div></a></li>`
+  const attrs=n=>pair?['main','left','right'].slice(-pair).map((side,i)=>
+    `data-ep_thumb${i+1}="https://thumb.toomics.com/${side}/${Number(n)}.jpg"`).join(' '):''
+  const card=n=>`<li class="eps__li" ${attrs(n)}><a href="/webtoon/detail/code/${Number(n)*10000}/ep/${n}/toon/7189"><img data-src="https://thumb.toomics.com/${Number(n)}.jpg"><div class="ep__episode">${n}</div></a></li>`
   const numbers=multi?['137','136.50','136','136.5','135.50']:['136','135.50']
   let calls=0
   const result=await probe({baseline:'135.50',request:async(url,options)=>{
@@ -73,14 +76,26 @@ const client={isReady:()=>true,user:{id:bot},channels:{fetch:async()=>({
  id:channel,type:0,guildId:'lab',messages:{fetch:async()=>messages},
  send:async m=>{
    assert.match(m.content,multi?/3 capítulos novos · capítulos 136, 136.5, 137$/:/capítulo 136$/)
-   if(multi){
+   if(pair){
      const {data,info}=await sharp(m.files[0].attachment).removeAlpha().raw().toBuffer({resolveWithObject:true})
-     for(const [index,color] of ['147795','d58b09','9837a1'].entries()){
+     assert.equal(info.width,1024)
+     assert.equal(info.height,multi?570:246)
+     const sample=(x,y)=>data.subarray((y*1024+x)*3,(y*1024+x)*3+3).toString('hex')
+     assert.equal(sample(0,0),'fffaf3')
+     for(const [i,color] of ['147795','d58b09','9837a1'].slice(0,multi?3:1).entries()){
+       const y=84+i*162+81
+       assert.equal(sample(62,y),color)
+       assert.equal(sample(116,y),'202122')
+       assert.equal(sample(170,y),'ff0055')
+     }
+   }else if(multi){
+     const {data,info}=await sharp(m.files[0].attachment).removeAlpha().raw().toBuffer({resolveWithObject:true})
+     for(const [index,color] of ['147795','d58b09','9837a1'].slice(0,multi?3:1).entries()){
        const pos=((info.height-70-(2-index)*148)*info.width+120)*3
        assert.equal(data.subarray(pos,pos+3).toString('hex'),color)
      }
    }
-   assert.equal((await sharp(m.files[0].attachment).metadata()).width,920)
+   assert.equal((await sharp(m.files[0].attachment).metadata()).width,pair?1024:920)
    messages.push({id:'100000000000000003',author:{id:bot},channelId:channel,attachments:m.files})
    throw Error('lost ack')
  }})}}
@@ -89,7 +104,8 @@ async function request(url,options){
    assert.equal(options.credentials,'omit')
    assert.equal(options.headers,undefined)
    images++
-   const color=url.endsWith('/137.jpg')?'#9837a1':url.endsWith('/136.5.jpg')?'#d58b09':null
+   assert.ok(!url.includes("/main/"))
+   const color=url.includes("/right/")?"#ff0055":url.endsWith('/137.jpg')?'#9837a1':url.endsWith('/136.5.jpg')?'#d58b09':null
    const image=color?await sharp({create:{width:240,height:140,channels:3,background:color}}).png().toBuffer():img
    return new Response(image,{headers:{'content-type':'image/png'}})
  }
@@ -106,7 +122,7 @@ assert.equal(images,0)
 await pool.query("UPDATE monitored_works SET last_status='ok'")
 await Promise.all([go(),go()])
 assert.equal(messages.length,1)
-assert.equal(images,multi?3:1)
+assert.equal(images,(pair?2:1)*(multi?3:1))
 await startDelivery(pool,console,client,env,globalThis.fetch,sharp)
 assert.equal(await go(),'known')
 assert.equal(messages.length,1)
