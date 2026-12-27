@@ -112,9 +112,14 @@ export async function inspect(html, browser) {
         if (!card || card.querySelectorAll(".ep__episode").length !== 1) continue;
         const link = card.matches("a") ? card : card.querySelector("a");
         if (!link || card.querySelectorAll("a").length > 1 || doc.querySelector("base[href]")) continue;
+        const wrapper = card.closest(".ep, .eps__li, [data-episode-id]");
+        const scope = wrapper && wrapper.querySelectorAll(".ep__episode").length === 1 &&
+          wrapper.querySelectorAll("a").length === 1 ? wrapper : card;
         const images = [1,2,3].map(index => {
           const key = "data-ep_thumb" + index;
-          return (card.matches("[" + key + "]") ? card : card.querySelector("[" + key + "]"))?.getAttribute(key);
+          const nodes = [scope, ...scope.querySelectorAll("[" + key + "]")];
+          const urls = new Set(nodes.filter(el => el.hasAttribute(key)).map(el => el.getAttribute(key)));
+          return urls.size > 1 ? false : [...urls][0];
         });
         // An inner anchor must not eclipse identity evidence on its enclosing card.
         const ancestors = new Set();
@@ -143,6 +148,7 @@ export async function inspect(html, browser) {
       const ref = episodeReference(row);
       if (!ref) { ignored++; continue; }
       if (ref.conflict) return conflict(ref.conflict);
+      if (row.images.includes(false)) return conflict("thumbnail_conflict");
       const { chapter, episode } = ref;
       if (episodes.has(episode) && episodes.get(episode) !== chapter) return conflict("episode_reused");
       if (numbers.has(chapter) && numbers.get(chapter) !== episode) return conflict("chapter_reassigned");

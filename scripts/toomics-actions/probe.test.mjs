@@ -402,3 +402,14 @@ test("offline listing -> signed result, scoped metadata and no extra fields",asy
   payload.chapters[0].images[0]+="?token=fake";
   assert.throws(()=>signedResult(payload,context,keys.privateKey));
 });
+
+test("outer card preserves ordered thumbnails and rejects conflicting slots", async () => {
+  const wrap = html => html.replace('<li ', '<li data-ep_thumb2="/b.jpg" data-ep_thumb1="/a.jpg" ');
+  const report = await fixture(wrap(card("123")));
+  assert.deepEqual(report.payload.chapters[0].images.map(x => new URL(x).pathname), ["/a.jpg","/b.jpg"]);
+  const conflict = await fixture(wrap(card("123","/placeholder.jpg",'data-ep_thumb1="/other.jpg"')));
+  assert.equal(conflict.result,"inconclusive");
+  const mixed = await fixture(wrap(card("123","/placeholder.jpg",'data-ep_thumb1="/other.jpg"')) + card("124"));
+  assert.equal(mixed.result,"inconclusive");
+  assert.equal(mixed.payload,undefined);
+});
