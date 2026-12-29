@@ -37,6 +37,11 @@ export const monitorCommandDefinition = new SlashCommandBuilder()
     .setName("monitor")
     .setDescription("Gerencia os manhwas monitorados")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild.toString())
+    .addSubcommand(command => command.setName("miniaturas")
+      .setDescription("Testa miniaturas por capítulo em uma prévia privada")
+      .addStringOption(o => o.setName("titulo").setDescription("Título da obra").setRequired(true).setMaxLength(80))
+      .addAttachmentOption(o => o.setName("arquivo").setDescription("Imagem autorizada ou JSON de episódios WEBTOON").setRequired(true))
+      .addNumberOption(o => o.setName("capitulo").setDescription("Número do capítulo se enviar uma imagem").setMinValue(0).setMaxValue(999999)))
     .addSubcommand((command) =>
       command
         .setName("adicionar")
@@ -616,6 +621,11 @@ export async function executeManhwaCommand(interaction: ChatInputCommandInteract
     return;
   }
   const subcommand = interaction.options.getSubcommand();
+  if (subcommand === "miniaturas") {
+    const { previewThumbnails } = await import("./aidoku-preview.js");
+    await previewThumbnails(interaction);
+    return;
+  }
   if (subcommand === "adicionar") {
     await handleAdd(interaction);
     return;
