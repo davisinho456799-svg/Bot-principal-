@@ -1,0 +1,171 @@
+[
+  {
+    "type": 17,
+    "accent_color": null,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 12,
+        "items": [
+          {
+            "media": {
+              "url": "https://example.invalid/capa.png"
+            },
+            "spoiler": false
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "## 📖  [O Farol de Inverno](https://example.invalid/farol)"
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Last Read Chapter",
+            "custom_id": "mu:u:lr:demo00000001",
+            "emoji": {
+              "id": null,
+              "name": "📖"
+            }
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "**New chapters:** [Capítulo 40](https://example.invalid/farol/40)"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Mark Read",
+            "custom_id": "mu:u:mr:demo00000001",
+            "emoji": {
+              "id": null,
+              "name": "✅"
+            }
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Bookmark",
+            "custom_id": "mu:u:bm:demo00000001",
+            "emoji": {
+              "id": null,
+              "name": "🔖"
+            }
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Subscribe",
+            "custom_id": "mu:u:sub:demo00000001",
+            "emoji": {
+              "id": null,
+              "name": "🔔"
+            }
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "[Capítulo 41](https://example.invalid/farol/41)"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Mark Read",
+            "custom_id": "mu:u:mr:demo00000002",
+            "emoji": {
+              "id": null,
+              "name": "✅"
+            }
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Bookmark",
+            "custom_id": "mu:u:bm:demo00000002",
+            "emoji": {
+              "id": null,
+              "name": "🔖"
+            }
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Subscribe",
+            "custom_id": "mu:u:sub:demo00000002",
+            "emoji": {
+              "id": null,
+              "name": "🔔"
+            }
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "[Capítulo 42](https://example.invalid/farol/42)"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Mark Read",
+            "custom_id": "mu:u:mr:demo00000003",
+            "emoji": {
+              "id": null,
+              "name": "✅"
+            }
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Bookmark",
+            "custom_id": "mu:u:bm:demo00000003",
+            "emoji": {
+              "id": null,
+              "name": "🔖"
+            }
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "Subscribe",
+            "custom_id": "mu:u:sub:demo00000003",
+            "emoji": {
+              "id": null,
+              "name": "🔔"
+            }
+          }
+        ]
+      }
+    ]
+  }
+]
